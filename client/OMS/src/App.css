@@ -3045,6 +3045,10 @@ button.items-action-btn-success:hover,
   resize: vertical;
 }
 
+#reminder-history {
+  scroll-margin-top: 8rem;
+}
+
 .input-group-text {
   color: var(--om-color-text-muted);
 }

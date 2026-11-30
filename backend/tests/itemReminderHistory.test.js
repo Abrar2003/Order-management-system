@@ -1,0 +1,103 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const Item = require("../models/item.model");
+const Order = require("../models/order.model");
+const QC = require("../models/qc.model");
+const { getItems, getItemDetails } = require("../controllers/item.controller");
+
+const inspector = "507f1f77bcf86cd799439011";
+const vendor = { vendor_id: "507f1f77bcf86cd799439021", name: "Vendor A" };
+const qcUser = { role: "QC", _id: inspector, qc_vendor_scope: [vendor] };
+const resolvedQc = {
+  _id: "qc-closed",
+  type: "qc",
+  status: "resolved",
+  comment: "Verify artwork",
+  createdAt: "2026-11-28T08:00:00Z",
+  resolvedAt: "2026-11-29T08:00:00Z",
+  resolved_by: { name: "Inspector" },
+};
+const openAdmin = { _id: "admin-open", type: "admin", status: "pending", createdAt: "2026-11-29T08:00:00Z" };
+const order = (code, reminders, extra = {}) => ({ item: { item_code: code }, reminders, ...extra });
+const reply = () => ({
+  status(statusCode) { this.statusCode = statusCode; return this; },
+  json(body) { this.body = body; return this; },
+});
+
+test("item reminder filters count matches before pagination and retain both tags for mixed items", async (t) => {
+  const items = ["NO-NOTES", "OPEN", "BOTH.1", "CLOSED"].map((code) => ({ code }));
+  const orders = [
+    order("OPEN", [{ comment: "Legacy note without type or status" }]),
+    order(" both.1 ", [resolvedQc]),
+    order("BOTH.1", [openAdmin]),
+    order("CLOSED", [resolvedQc]),
+  ];
+  t.mock.method(Order, "find", ({ $and }) => {
+    assert.notEqual($and[0].archived?.$ne, undefined);
+    const matches = $and[0]["item.item_code"]?.$in;
+    return { select() { return this; }, lean: async () => orders.filter(({ item }) => !matches || matches.some((code) => code.test(item.item_code))) };
+  });
+  const matchingItems = (match) => items.filter(({ code }) => !match.code || match.code.$in.some((pattern) => pattern.test(code)));
+  t.mock.method(Item, "find", (match) => ({
+    sort() { return this; }, skip(value) { this.start = value; return this; },
+    limit(value) { this.end = this.start + value; return this; },
+    async lean() { return matchingItems(match).slice(this.start, this.end); },
+  }));
+  t.mock.method(Item, "countDocuments", async (match) => matchingItems(match).length);
+  t.mock.method(Item, "distinct", async () => []);
+  t.mock.method(QC, "find", () => ({ select() { return this; }, lean: async () => [] }));
+
+  for (const [status, total, page, expected] of [
+    ["all", 4, 3, "BOTH.1"], ["any", 3, 2, "BOTH.1"],
+    ["open", 2, 2, "BOTH.1"], ["closed", 2, 1, "BOTH.1"],
+  ]) {
+    const res = reply();
+    await getItems({ query: { reminder_status: status, page, limit: 1 }, user: { role: "manager" } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.pagination.totalRecords, total);
+    assert.equal(res.body.data[0].code, expected);
+    assert.deepEqual(res.body.data[0].reminder_counts, { open: 1, closed: 1 });
+  }
+});
+
+test("item history keeps resolution details and restricts QC history and tags to assigned items", async (t) => {
+  const orders = [
+    order("ITEM.1", [resolvedQc, openAdmin], { order_id: "PO-1", qc_record: { inspector } }),
+    order("ITEM.1", [{ ...openAdmin, _id: "archived" }], { archived: true }),
+  ];
+  t.mock.method(Item, "findOne", () => ({ select() { return this; }, lean: async () => ({ code: "ITEM.1" }) }));
+  t.mock.method(Order, "find", (match) => ({
+    select() { return this; }, populate() { return this; }, sort() { return this; },
+    lean: async () => JSON.stringify(match).includes("reminders.0") ? orders.slice(0, 1) : orders,
+  }));
+  t.mock.method(QC, "distinct", async () => ["507f1f77bcf86cd799439031"]);
+  let assigned = true;
+  t.mock.method(Order, "distinct", async (field, match) => {
+    assert.equal(field, "item.item_code");
+    assert.match(JSON.stringify(match), new RegExp(vendor.vendor_id));
+    return assigned ? ["ITEM.1"] : [];
+  });
+
+  for (const [user, expected] of [
+    [{ role: "admin" }, ["admin-open", "qc-closed"]],
+    [qcUser, ["qc-closed"]],
+    [{ ...qcUser, _id: "507f1f77bcf86cd799439012" }, []],
+    [{ role: "viewer" }, []],
+  ]) {
+    const res = reply();
+    await getItemDetails({ params: { itemCode: "ITEM.1" }, user }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data.reminders.map(({ _id }) => _id), expected);
+    if (expected.includes(resolvedQc._id)) {
+      const closed = res.body.data.reminders.at(-1);
+      assert.equal(closed.order_id, "PO-1");
+      assert.equal(closed.resolvedAt, resolvedQc.resolvedAt);
+      assert.deepEqual(closed.resolved_by, resolvedQc.resolved_by);
+    }
+  }
+
+  const { findItemReminderCounts } = require("../services/orderReminder.service");
+  assert.deepEqual((await findItemReminderCounts({ user: qcUser })).get("item.1"), { open: 0, closed: 1 });
+  assigned = false;
+  assert.equal((await findItemReminderCounts({ user: qcUser })).size, 0);
+});

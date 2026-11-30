@@ -1,6 +1,9 @@
+const mongoose = require("mongoose");
 const Order = require("../models/order.model");
+const QC = require("../models/qc.model");
 const { applyDataAccessMatch } = require("./userDataAccess.service");
 const { deriveOrderStatus } = require("../helpers/orderStatus");
+const { isManagerLikeRole, normalizeUserRoleKey } = require("../helpers/userRole");
 
 const REMINDER_TYPES = Object.freeze({ QC: "qc", ADMIN: "admin" });
 const REMINDER_STATUSES = Object.freeze({ PENDING: "pending", RESOLVED: "resolved" });
@@ -27,6 +30,55 @@ const itemCodeMatch = (itemCodes = []) => ({
       "item.item_code": { $regex: `^${escapeRegex(itemCode)}$`, $options: "i" },
     })),
 });
+const reminderItemCodePatterns = (itemCodes) => [...new Set(itemCodes.map(normalizeItemCode).filter(Boolean))]
+  .map((code) => new RegExp(`^\\s*${escapeRegex(code)}\\s*$`, "i"));
+
+const getVisibleOrderReminders = (order, canViewAdmin) => {
+  if (order.archived === true || !Array.isArray(order.reminders)) return [];
+  return canViewAdmin ? order.reminders : order.reminders.filter(
+    (reminder) => normalizeReminderType(reminder?.type) === REMINDER_TYPES.QC,
+  );
+};
+
+const findItemReminderCounts = async ({ user, itemCodes } = {}) => {
+  const counts = new Map();
+  const canViewAdmin = isManagerLikeRole(user?.role);
+  const isQc = normalizeUserRoleKey(user?.role) === "qc";
+  if ((!canViewAdmin && !isQc) || itemCodes?.length === 0) return counts;
+
+  const orderMatch = applyDataAccessMatch({
+    ...ACTIVE_ORDER_MATCH,
+    ...(itemCodes ? { "item.item_code": { $in: reminderItemCodePatterns(itemCodes) } } : {}),
+  }, user);
+  const conditions = [orderMatch, { "reminders.0": { $exists: true } }];
+  if (isQc) {
+    const inspector = user?._id || user?.id;
+    if (!mongoose.Types.ObjectId.isValid(inspector)) return counts;
+    const qcIds = await QC.distinct("_id", { inspector });
+    if (qcIds.length === 0) return counts;
+    const assignedCodes = await Order.distinct("item.item_code", {
+      $and: [orderMatch, { qc_record: { $in: qcIds } }],
+    });
+    if (assignedCodes.length === 0) return counts;
+    conditions.push({ "item.item_code": { $in: reminderItemCodePatterns(assignedCodes) } });
+  }
+
+  const orders = await Order.find({ $and: conditions })
+    .select("item.item_code reminders.type reminders.status -_id")
+    .lean();
+  for (const order of orders) {
+    const code = normalizeItemCode(order.item?.item_code);
+    const reminders = getVisibleOrderReminders(order, canViewAdmin);
+    if (!code || reminders.length === 0) continue;
+    const count = counts.get(code) || { open: 0, closed: 0 };
+    for (const reminder of reminders) {
+      if (isPendingReminder(reminder)) count.open += 1;
+      else count.closed += 1;
+    }
+    counts.set(code, count);
+  }
+  return counts;
+};
 const toTime = (value) => {
   const time = new Date(value || 0).getTime();
   return Number.isFinite(time) ? time : 0;
@@ -168,15 +220,18 @@ module.exports = {
   ACTIVE_ORDER_MATCH,
   REMINDER_STATUSES,
   REMINDER_TYPES,
+  findItemReminderCounts,
   findPendingAdminReminderWarnings,
   findReminderAnchorForItem,
   getUnacknowledgedReminderWarnings,
+  getVisibleOrderReminders,
   isPendingAdminReminder,
   isPendingReminder,
   normalizeReminderStatus,
   normalizeReminderType,
   normalizeText,
   parseAcknowledgedReminderIds,
+  reminderItemCodePatterns,
   serializeReminder,
   selectReminderAnchor,
 };

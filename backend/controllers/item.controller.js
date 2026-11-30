@@ -109,9 +109,10 @@ const {
 } = require("../services/qcImageUpload.service");
 const {
   REMINDER_TYPES,
+  findItemReminderCounts,
   findReminderAnchorForItem,
-  normalizeReminderStatus,
-  normalizeReminderType,
+  getVisibleOrderReminders,
+  reminderItemCodePatterns,
   serializeReminder,
 } = require("../services/orderReminder.service");
 const { applyItemBrand } = require("../helpers/itemBrand");
@@ -3202,6 +3203,15 @@ exports.approveProductDatabaseItem = async (req, res) => {
   }
 };
 
+const ITEM_REMINDER_FILTERS = ["all", "any", "open", "closed"];
+
+const buildItemReminderMatch = (status, counts) => {
+  if (!status || status === "all") return {};
+  const codes = [...counts].filter(([, count]) => status === "any" || count[status] > 0)
+    .map(([code]) => code);
+  return { code: { $in: reminderItemCodePatterns(codes) } };
+};
+
 exports.getItems = async (req, res) => {
   try {
     const { search, item_search, code, name, description, barcode, brand, vendor, country } = req.query;
@@ -3210,6 +3220,10 @@ exports.getItems = async (req, res) => {
     const fileStatus = req.query.file_status ?? req.query.fileStatus;
     const workloadTask = req.query.workload_task ?? req.query.workloadTask;
     const workloadStatus = req.query.workload_status ?? req.query.workloadStatus ?? "all";
+    const reminderStatus = req.query.reminder_status;
+    if (reminderStatus !== undefined && !ITEM_REMINDER_FILTERS.includes(reminderStatus)) {
+      return res.status(400).json({ message: "Invalid reminder status" });
+    }
     const page = parsePositiveInt(req.query.page, 1);
     const limit = Math.min(200, parsePositiveInt(req.query.limit, 20));
     const skip = (page - 1) * limit;
@@ -3219,25 +3233,33 @@ exports.getItems = async (req, res) => {
     if (workloadTaskMatch === null) {
       return res.status(400).json({ message: "Invalid workload task or status" });
     }
+    let reminderCounts = reminderStatus && reminderStatus !== "all"
+      ? await findItemReminderCounts({ user: req.user })
+      : null;
+    const reminderMatch = buildItemReminderMatch(reminderStatus, reminderCounts);
     const match = combineMongoMatches(
       applyItemDataAccess(buildItemMatch({ ...textFilters, brand, vendor, country }), req.user),
       fileViewMatch,
       workloadTaskMatch,
+      reminderMatch,
     );
     const brandOptionsMatch = combineMongoMatches(
       applyItemDataAccess(buildItemMatch({ ...textFilters, vendor, country }), req.user),
       fileViewMatch,
       workloadTaskMatch,
+      reminderMatch,
     );
     const vendorOptionsMatch = combineMongoMatches(
       applyItemDataAccess(buildItemMatch({ ...textFilters, brand, country }), req.user),
       fileViewMatch,
       workloadTaskMatch,
+      reminderMatch,
     );
     const codeOptionsMatch = combineMongoMatches(
       applyItemDataAccess(buildItemMatch({ name, description, barcode, brand, vendor, country }), req.user),
       fileViewMatch,
       workloadTaskMatch,
+      reminderMatch,
     );
 
     const [items, totalRecords, brandsRaw, brandNamesRaw, brandsPrimaryRaw, vendorsRaw, codesRaw] =
@@ -3255,14 +3277,16 @@ exports.getItems = async (req, res) => {
         Item.distinct("code", codeOptionsMatch),
       ]);
 
-    const latestInspectionReportLookup = await buildLatestInspectionReportLookup(
-      (Array.isArray(items) ? items : []).map((item) => item?.code),
-      req.user,
-    );
+    const itemCodes = items.map((item) => item.code);
+    const [latestInspectionReportLookup, pageReminderCounts] = await Promise.all([
+      buildLatestInspectionReportLookup(itemCodes, req.user),
+      reminderStatus === "all" ? findItemReminderCounts({ user: req.user, itemCodes }) : null,
+    ]);
+    reminderCounts ??= pageReminderCounts;
     const itemsWithLatestInspectionReport = (Array.isArray(items) ? items : []).map((item) => {
-      const latestInspectionReport = latestInspectionReportLookup.get(
-        normalizeLookupKey(item?.code),
-      );
+      const code = normalizeLookupKey(item?.code);
+      const latestInspectionReport = latestInspectionReportLookup.get(code);
+      const reminderCount = reminderCounts?.get(code);
 
       return {
         ...item,
@@ -3270,6 +3294,7 @@ exports.getItems = async (req, res) => {
         latest_inspection_report_date:
           latestInspectionReport?.last_inspected_date || "",
         shipping_mark_updated: Boolean(item?.shipping_mark_updated),
+        ...(reminderCount ? { reminder_counts: reminderCount } : {}),
       };
     });
     const shouldAttachThumbnails =
@@ -3343,8 +3368,12 @@ const buildItemPoStatusSummary = (orders = []) => {
 };
 
 const getItemsExportDataset = async (filters, user) => {
+  const reminderStatus = filters.reminder_status;
+  const reminderMatch = reminderStatus && reminderStatus !== "all"
+    ? buildItemReminderMatch(reminderStatus, await findItemReminderCounts({ user }))
+    : {};
   const items = await Item.find(
-    applyItemDataAccess(buildItemMatch(filters), user),
+    combineMongoMatches(applyItemDataAccess(buildItemMatch(filters), user), reminderMatch),
   )
     .sort({ updatedAt: -1, code: 1 })
     .lean();
@@ -3381,6 +3410,9 @@ const getItemsExportDataset = async (filters, user) => {
 
 exports.exportItems = async (req, res) => {
   try {
+    if (req.query.reminder_status !== undefined && !ITEM_REMINDER_FILTERS.includes(req.query.reminder_status)) {
+      return res.status(400).json({ message: "Invalid reminder status" });
+    }
     const dataset = await getItemsExportDataset(req.query, req.user);
     // ponytail: Excel cells max at 32,767 characters; add chunked raw-data sheets if an item exceeds it.
     const stringifyForExport = (value) => {
@@ -4201,7 +4233,7 @@ exports.getItemDetails = async (req, res) => {
       .select("order_id item brand vendor status quantity archived qc_record reminders shipment updatedAt createdAt order_date ETD revised_ETD")
       .populate({
         path: "qc_record",
-        select: "last_inspected_date request_date quantities inspection_record updatedAt",
+        select: "inspector last_inspected_date request_date quantities inspection_record updatedAt",
         populate: {
           path: "inspection_record",
           select: "inspection_date requested_date checked passed createdAt updatedAt",
@@ -4251,16 +4283,17 @@ exports.getItemDetails = async (req, res) => {
       user: req.user,
     });
     const isManager = isManagerLikeRole(req.user?.role);
-    const itemReminders = isManager
+    const currentUserId = String(req.user?._id || req.user?.id || "").trim();
+    const isQcUser = normalizeUserRoleKey(req.user?.role) === "qc";
+    const hasAssignedQc = isQcUser && currentUserId && orders.some(
+      (order) => order.archived !== true && String(order.qc_record?.inspector || "") === currentUserId,
+    );
+    const itemReminders = isManager || hasAssignedQc
       ? await Promise.all(
-        orders.filter((order) => order?.archived !== true).flatMap((order) =>
-          (Array.isArray(order?.reminders) ? order.reminders : [])
-            .filter((reminder) => normalizeReminderType(reminder?.type) === REMINDER_TYPES.ADMIN)
-            .map(async (reminder) => ({
-              ...serializeReminder({ reminder, order }),
-              image: await buildSignedReminderImage(reminder?.image),
-            })),
-        ),
+        orders.flatMap((order) => getVisibleOrderReminders(order, isManager).map(async (reminder) => ({
+          ...serializeReminder({ reminder, order }),
+          image: await buildSignedReminderImage(reminder?.image),
+        }))),
       )
       : [];
     const anchorInspectorId = String(
@@ -4268,9 +4301,8 @@ exports.getItemDetails = async (req, res) => {
       reminderAnchor?.order?.qc_record?.inspector ||
       "",
     ).trim();
-    const currentUserId = String(req.user?._id || req.user?.id || "").trim();
     const canQcCreateReminder =
-      normalizeUserRoleKey(req.user?.role) === "qc" &&
+      isQcUser &&
       Boolean(anchorInspectorId) &&
       anchorInspectorId === currentUserId;
 

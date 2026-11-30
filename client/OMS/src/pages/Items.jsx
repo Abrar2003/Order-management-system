@@ -53,6 +53,17 @@ const normalizeFilterParam = (value, fallback = "all") => {
   return cleaned;
 };
 
+const REMINDER_FILTER_OPTIONS = [
+  ["all", "All items"],
+  ["any", "Any reminders"],
+  ["open", "Open reminders"],
+  ["closed", "Closed reminders"],
+];
+const readReminderFilter = (params) => {
+  const value = params.get("reminder_status");
+  return REMINDER_FILTER_OPTIONS.some(([key]) => key === value) ? value : "all";
+};
+
 const ITEM_SEARCH_FIELDS = [
   ["item_search", "Item Code, Name or Description"],
   ["barcode", "Barcode"],
@@ -427,6 +438,7 @@ const Items = () => {
   useRememberSearchParams(searchParams, setSearchParams, "items");
   const { canEditPis, hasPermission, role } = usePermissions();
   const isQcUser = isQcOnlyUserRole(role);
+  const canViewReminderHistory = isQcUser || isManagerLikeRole(role);
   const canExportItems = !isQcUser || hasPermission("items", "export");
   const canSyncItems = !isQcUser && hasPermission("items", "sync");
   const canEditItems = !isQcUser && hasPermission("items", "edit");
@@ -474,6 +486,8 @@ const Items = () => {
   const [draftCountryFilter, setDraftCountryFilter] = useState(() =>
     normalizeFilterParam(searchParams.get("country"), DEFAULT_COUNTRY_FILTER),
   );
+  const [reminderFilter, setReminderFilter] = useState(() => readReminderFilter(searchParams));
+  const [draftReminderFilter, setDraftReminderFilter] = useState(reminderFilter);
   const [page, setPage] = useState(() =>
     parsePositiveInt(searchParams.get("page"), 1),
   );
@@ -505,6 +519,7 @@ const Items = () => {
       const params = {
         ...itemSearch, brand: brandFilter, vendor: vendorFilter, country: countryFilter,
         workload_task: workloadTask, workload_status: workloadStatus,
+        reminder_status: canViewReminderHistory ? reminderFilter : undefined,
         include_product_image_thumbnail: true, page, limit,
       };
       let res;
@@ -547,7 +562,7 @@ const Items = () => {
     } finally {
       setLoading(false);
     }
-  }, [brandFilter, countryFilter, itemSearch, limit, page, vendorFilter, workloadStatus, workloadTask]);
+  }, [brandFilter, canViewReminderHistory, countryFilter, itemSearch, limit, page, reminderFilter, vendorFilter, workloadStatus, workloadTask]);
 
   useEffect(() => {
     fetchItems();
@@ -591,6 +606,7 @@ const Items = () => {
       searchParams.get("country"),
       DEFAULT_COUNTRY_FILTER,
     );
+    const nextReminderFilter = readReminderFilter(searchParams);
     const nextPage = parsePositiveInt(searchParams.get("page"), 1);
     const nextLimit = parseLimit(searchParams.get("limit"));
 
@@ -604,6 +620,8 @@ const Items = () => {
     setDraftVendorFilter((prev) => (prev === nextVendorFilter ? prev : nextVendorFilter));
     setCountryFilter((prev) => (prev === nextCountryFilter ? prev : nextCountryFilter));
     setDraftCountryFilter((prev) => (prev === nextCountryFilter ? prev : nextCountryFilter));
+    setReminderFilter(nextReminderFilter);
+    setDraftReminderFilter(nextReminderFilter);
     setPage((prev) => (prev === nextPage ? prev : nextPage));
     setLimit((prev) => (prev === nextLimit ? prev : nextLimit));
     setSyncedQuery((prev) => (prev === currentQuery ? prev : currentQuery));
@@ -620,6 +638,7 @@ const Items = () => {
     }
     if (brandFilter && brandFilter !== "all") next.set("brand", brandFilter);
     if (vendorFilter && vendorFilter !== "all") next.set("vendor", vendorFilter);
+    if (canViewReminderHistory && reminderFilter !== "all") next.set("reminder_status", reminderFilter);
     if (workloadTask) {
       next.set("workload_task", workloadTask);
       next.set("workload_status", workloadStatus);
@@ -632,10 +651,12 @@ const Items = () => {
     }
   }, [
     brandFilter,
+    canViewReminderHistory,
     countryFilter,
     itemSearch,
     limit,
     page,
+    reminderFilter,
     searchParams,
     setSearchParams,
     syncedQuery,
@@ -684,6 +705,7 @@ const Items = () => {
           brand: brandFilter,
           vendor: vendorFilter,
           country: countryFilter,
+          reminder_status: canViewReminderHistory ? reminderFilter : undefined,
         },
       });
       downloadBlobResponse(response, `items-${new Date().toISOString().slice(0, 10)}.xls`);
@@ -701,7 +723,7 @@ const Items = () => {
     } finally {
       setExporting(false);
     }
-  }, [brandFilter, countryFilter, itemSearch, vendorFilter]);
+  }, [brandFilter, canViewReminderHistory, countryFilter, itemSearch, reminderFilter, vendorFilter]);
 
   const handleApplyFilters = useCallback((event) => {
     event?.preventDefault();
@@ -712,8 +734,9 @@ const Items = () => {
     setBrandFilter(normalizeFilterParam(draftBrandFilter, "all"));
     setVendorFilter(normalizeFilterParam(draftVendorFilter, "all"));
     setCountryFilter(normalizeFilterParam(draftCountryFilter, DEFAULT_COUNTRY_FILTER));
+    setReminderFilter(draftReminderFilter);
     setSuccess("");
-  }, [draftBrandFilter, draftCountryFilter, draftItemSearch, draftVendorFilter]);
+  }, [draftBrandFilter, draftCountryFilter, draftItemSearch, draftReminderFilter, draftVendorFilter]);
 
   const handleClearFilters = useCallback(() => {
     setPage(1);
@@ -721,10 +744,12 @@ const Items = () => {
     setDraftBrandFilter("all");
     setDraftVendorFilter(isQcUser ? vendorFilter : "all");
     setDraftCountryFilter(DEFAULT_COUNTRY_FILTER);
+    setDraftReminderFilter("all");
     setItemSearch({});
     setBrandFilter("all");
     setVendorFilter(isQcUser ? vendorFilter : "all");
     setCountryFilter(DEFAULT_COUNTRY_FILTER);
+    setReminderFilter("all");
     setSuccess("");
   }, [isQcUser, vendorFilter]);
 
@@ -796,10 +821,12 @@ const Items = () => {
   );
 
   const navigateToItemDetails = useCallback(
-    (item) => {
+    (item, showReminderHistory = false) => {
       const itemCode = String(item?.code || "").trim();
       if (!itemCode) return;
-      navigate(`/items/${encodeURIComponent(itemCode)}/details${isQcUser ? `?vendor=${encodeURIComponent(vendorFilter)}` : ""}`, {
+      const query = isQcUser ? `?vendor=${encodeURIComponent(vendorFilter)}` : "";
+      const hash = showReminderHistory ? "#reminder-history" : "";
+      navigate(`/items/${encodeURIComponent(itemCode)}/details${query}${hash}`, {
         state: {
           fromItems: `${location.pathname}${location.search}`,
         },
@@ -1134,6 +1161,21 @@ const Items = () => {
                   ))}
                 </select>
               </div>
+              {canViewReminderHistory && (
+                <div className="col-sm-6 col-md-3">
+                  <label className="form-label" htmlFor="items-filter-reminders">Reminders</label>
+                  <select
+                    id="items-filter-reminders"
+                    className="form-select"
+                    value={draftReminderFilter}
+                    onChange={(e) => setDraftReminderFilter(e.target.value)}
+                  >
+                    {REMINDER_FILTER_OPTIONS.map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="col-sm-6 col-md-3 d-flex gap-2">
                 <button type="submit" className="btn btn-primary flex-fill" disabled={loading}>
                   Apply
@@ -1256,6 +1298,7 @@ const Items = () => {
                       const isUploadingThisItem = uploadingItemId === itemId;
                       const isQcImageLocked =
                         selectedFileType === "qc_images" && !hasItemQcRecord(item);
+                      const reminderCounts = item.reminder_counts;
 
                       return (
                         <tr key={item?._id || item?.code}>
@@ -1270,6 +1313,17 @@ const Items = () => {
                               />
                             ) : (
                               "N/A"
+                            )}
+                            {canViewReminderHistory && item.code && reminderCounts && (
+                              <button
+                                type="button"
+                                className="btn btn-link p-0 mt-1 d-flex flex-wrap gap-1 text-decoration-none"
+                                onClick={() => navigateToItemDetails(item, true)}
+                                aria-label={`View reminder history for ${item.code}: ${reminderCounts.open} open, ${reminderCounts.closed} closed`}
+                              >
+                                {reminderCounts.open > 0 && <span className="badge text-bg-warning">{reminderCounts.open} Open</span>}
+                                {reminderCounts.closed > 0 && <span className="badge text-bg-success">{reminderCounts.closed} Closed</span>}
+                              </button>
                             )}
                           </td>
                           <td data-label="Image">

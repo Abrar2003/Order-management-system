@@ -24,7 +24,7 @@ import {
   SHIPPING_MARKS_SUB_OPTIONS,
 } from "../constants/itemFiles";
 import { formatEan13BarcodeDisplay } from "../utils/barcode";
-import { formatDateDDMMYYYY } from "../utils/date";
+import { formatDateDDMMYYYY, formatDateTimeIST } from "../utils/date";
 import { formatFixedNumber, formatLbhValue } from "../utils/measurementDisplay";
 import {
   getNextClientSortState,
@@ -552,9 +552,11 @@ const ItemDetails = () => {
   const [reminderImage, setReminderImage] = useState(null);
   const [savingReminder, setSavingReminder] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
+  const [resolveReminderError, setResolveReminderError] = useState("");
   const [adminReminderPopupOpen, setAdminReminderPopupOpen] = useState(false);
   const [resolvingReminderId, setResolvingReminderId] = useState("");
   const adminReminderPopupShownRef = useRef("");
+  const reminderHistoryRef = useRef(null);
   const canDeleteItemFiles = !isQcUser && hasPermission("images_documents", "delete");
   const canEditItems = !isQcUser && hasPermission("items", "edit");
   const canEditQc = !isQcUser && hasPermission("qc", "edit");
@@ -593,6 +595,15 @@ const ItemDetails = () => {
   const reminderAnchor = details?.reminder_anchor || null;
   const currentRole = normalizeUserRole(getUserFromToken()?.role);
   const isManager = isManagerLikeRole(currentRole);
+  const canViewReminderHistory = isManager || isQcUser;
+  const openReminderCount = itemReminders.filter((reminder) => reminder.status === "pending").length;
+  const closedReminderCount = itemReminders.length - openReminderCount;
+
+  useEffect(() => {
+    if (!loading && location.hash === "#reminder-history") {
+      reminderHistoryRef.current?.scrollIntoView();
+    }
+  }, [loading, location.hash]);
   const shippingMarkStatus = getShippingMarkStatus(item);
   const canUpdateShippingMark = isManager && hasPermission("qc", "edit");
   const handleShippingMarkUpdatedToggle = useCallback(async () => {
@@ -665,10 +676,11 @@ const ItemDetails = () => {
     if (!reminderId || resolvingReminderId) return;
     try {
       setResolvingReminderId(reminderId);
+      setResolveReminderError("");
       await api.patch(`/qc/reminders/${encodeURIComponent(reminderId)}/resolve`);
       await fetchDetails();
     } catch (resolveError) {
-      setReminderMessage(resolveError?.response?.data?.message || "Failed to resolve reminder.");
+      setResolveReminderError(resolveError?.response?.data?.message || "Failed to resolve reminder.");
     } finally {
       setResolvingReminderId("");
     }
@@ -1406,7 +1418,7 @@ const ItemDetails = () => {
 
                 {!isQcUser && <section className="border rounded p-3 d-grid gap-3 item-reminder-form">
                   <div>
-                    <h3 className="h6 mb-1">Reminders</h3>
+                    <h3 className="h6 mb-1">Add reminder</h3>
                     <div className="small text-secondary">
                       {reminderAnchor
                         ? `New reminders link to PO ${reminderAnchor.order_id} (${reminderAnchor.source}).`
@@ -1460,35 +1472,63 @@ const ItemDetails = () => {
                     <div className="small text-secondary">Only the QC aligned to this PO, or a manager/admin, can add a reminder.</div>
                   )}
                   {reminderMessage && <div className="small text-secondary">{reminderMessage}</div>}
-
-                  {isManager && (
-                    <div className="d-grid gap-2">
-                      {itemReminders.length === 0 ? (
-                        <div className="small text-secondary">No reminders for this item.</div>
-                      ) : itemReminders.map((reminder) => {
-                        const imageUrl = reminder?.image?.preview?.url || reminder?.image?.url || reminder?.image?.storage?.source_url || "";
-                        return (
-                          <div key={reminder._id} className="border rounded p-2">
-                            <div className="d-flex justify-content-between gap-2">
-                              <div className="fw-semibold text-capitalize">{reminder.type} reminder · PO {reminder.order_id || "N/A"}</div>
-                              <span className={`badge ${reminder.status === "resolved" ? "text-bg-success" : "text-bg-warning"}`}>{reminder.status === "resolved" ? "Resolved" : "Pending"}</span>
-                            </div>
-                            <div className="mt-1">{reminder.comment}</div>
-                            {imageUrl && <img src={imageUrl} alt="Reminder attachment" className="img-thumbnail mt-2" style={{ maxHeight: "120px" }} />}
-                            <div className="small text-secondary mt-1">
-                              {[reminder.created_by?.name, reminder.createdAt ? formatDateDDMMYYYY(reminder.createdAt) : ""].filter(Boolean).join(" | ")}
-                            </div>
-                            {reminder.status === "pending" && (
-                              <button type="button" className="btn btn-outline-success btn-sm mt-2" onClick={() => resolveReminder(reminder._id)} disabled={Boolean(resolvingReminderId)}>
-                                {resolvingReminderId === reminder._id ? "Resolving..." : "Resolve"}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
                 </section>}
+
+                {canViewReminderHistory && (
+                  <section ref={reminderHistoryRef} id="reminder-history" aria-labelledby="reminder-history-heading" className="border rounded p-3 d-grid gap-3">
+                    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                      <h3 id="reminder-history-heading" className="h6 mb-0">Reminder history</h3>
+                      <div className="d-flex gap-2">
+                        <span className="badge text-bg-warning">{openReminderCount} Open</span>
+                        <span className="badge text-bg-success">{closedReminderCount} Closed</span>
+                      </div>
+                    </div>
+                    {resolveReminderError && <div className="small text-danger" role="alert">{resolveReminderError}</div>}
+                    {itemReminders.length === 0 ? (
+                      <p className="small text-secondary mb-0">No reminders for this item.</p>
+                    ) : (
+                      <ul className="list-group">
+                        {itemReminders.map((reminder) => {
+                          const isClosed = reminder.status === "resolved";
+                          const type = reminder.type === "admin" ? "Admin" : "QC";
+                          const imageUrl = reminder.image?.preview?.url || reminder.image?.url || reminder.image?.storage?.source_url;
+                          return (
+                            <li key={`${reminder.order_db_id}:${reminder._id}`} className="list-group-item py-3">
+                              <div className="d-flex flex-wrap align-items-center gap-2">
+                                <span className="fw-semibold">{type} reminder</span>
+                                <span className="small text-secondary">PO {reminder.order_id || "—"}</span>
+                                <span className={`badge ${isClosed ? "text-bg-success" : "text-bg-warning"}`}>{isClosed ? "Closed" : "Open"}</span>
+                              </div>
+                              <div className="mt-1 text-break" style={{ whiteSpace: "pre-wrap" }}>{reminder.comment}</div>
+                              <div className="small text-secondary mt-2">
+                                Added by {reminder.created_by?.name || "—"} · {formatDateTimeIST(reminder.createdAt)}
+                              </div>
+                              {isClosed && (
+                                <div className="small text-secondary">
+                                  Resolved by {reminder.resolved_by?.name || "—"} · {formatDateTimeIST(reminder.resolvedAt)}
+                                </div>
+                              )}
+                              <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                {imageUrl && (
+                                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setPreviewFile({
+                                    title: `${type} reminder attachment`, originalUrl: imageUrl, mode: "image",
+                                  })}>
+                                    View attachment
+                                  </button>
+                                )}
+                                {!isClosed && reminder.type === "admin" && isManager && canEditQc && (
+                                  <button type="button" className="btn btn-outline-success btn-sm" onClick={() => resolveReminder(reminder._id)} disabled={Boolean(resolvingReminderId)}>
+                                    {resolvingReminderId === reminder._id ? "Resolving..." : "Resolve"}
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                )}
 
                 <section>
                   <h3 className="h6 mb-3">POs</h3>
