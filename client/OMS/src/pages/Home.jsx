@@ -17,8 +17,8 @@ import { formatCbm } from "../utils/cbm";
 import "../App.css";
 
 const DEFAULT_TODAY_ETD_SORT_BY = "ETD";
-const DEFAULT_COUNTRY = "India";
-const HOME_COUNTRY_OPTIONS = [...COUNTRY_OPTIONS, { value: "all", label: "All" }];
+const DEFAULT_COUNTRY = "all";
+const HOME_COUNTRY_OPTIONS = [{ value: DEFAULT_COUNTRY, label: "All Countries" }, ...COUNTRY_OPTIONS];
 // Keep the selection across route changes until the browser reloads the app.
 let lastSelectedCountry = DEFAULT_COUNTRY;
 

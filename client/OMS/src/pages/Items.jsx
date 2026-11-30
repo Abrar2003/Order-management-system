@@ -34,7 +34,7 @@ import { areSearchParamsEquivalent } from "../utils/searchParams";
 import "../App.css";
 
 const DEFAULT_LIMIT = 20;
-const DEFAULT_COUNTRY_FILTER = "India";
+const DEFAULT_COUNTRY_FILTER = "all";
 const LIMIT_OPTIONS = [10, 20, 50, 100];
 const parsePositiveInt = (value, fallback = 1) => {
   const parsed = Number.parseInt(value, 10);
@@ -435,7 +435,7 @@ const Items = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  useRememberSearchParams(searchParams, setSearchParams, "items");
+  const restoringQuery = useRememberSearchParams(searchParams, setSearchParams, "items", { previousDefaultCountry: "India" });
   const { canEditPis, hasPermission, role } = usePermissions();
   const isQcUser = isQcOnlyUserRole(role);
   const canViewReminderHistory = isQcUser || isManagerLikeRole(role);
@@ -629,7 +629,7 @@ const Items = () => {
 
   useEffect(() => {
     const currentQuery = searchParams.toString();
-    if (syncedQuery !== currentQuery) return;
+    if (restoringQuery.current || syncedQuery !== currentQuery) return;
 
     const next = new URLSearchParams();
     next.set("country", countryFilter);
@@ -657,6 +657,7 @@ const Items = () => {
     limit,
     page,
     reminderFilter,
+    restoringQuery,
     searchParams,
     setSearchParams,
     syncedQuery,

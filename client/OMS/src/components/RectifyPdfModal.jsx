@@ -57,7 +57,7 @@ const RectifyPdfModal = ({
 }) => {
   const [file, setFile] = useState(null);
   const [brand, setBrand] = useState("");
-  const [country, setCountry] = useState("India");
+  const [country, setCountry] = useState("all");
   const [vendor, setVendor] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -75,9 +75,8 @@ const RectifyPdfModal = ({
   const availableVendorOptions = useMemo(
     () => normalizeTextOptions(
       (Array.isArray(vendorCountryOptions) ? vendorCountryOptions : [])
-        .filter((entry) =>
-          String(entry?.country || "").trim().toLowerCase()
-          === String(country || "").trim().toLowerCase(),
+        .filter((entry) => country === "all" ||
+          String(entry?.country || "").trim().toLowerCase() === country.toLowerCase(),
         )
         .map((entry) => entry?.name),
     ),
@@ -124,10 +123,6 @@ const RectifyPdfModal = ({
     }
     if (!normalizedBrand) {
       setError("Brand is required.");
-      return;
-    }
-    if (!String(country).trim()) {
-      setError("Country is required.");
       return;
     }
     if (!normalizedVendor) {
@@ -206,10 +201,6 @@ const RectifyPdfModal = ({
     }
     if (!normalizedBrand) {
       setError("Brand is required.");
-      return;
-    }
-    if (!String(country).trim()) {
-      setError("Country is required.");
       return;
     }
     if (!normalizedVendor) {
@@ -315,8 +306,8 @@ const RectifyPdfModal = ({
                   }}
                   disabled={loading}
                 >
-                  <option value="">Select Country</option>
-                  {getCountryOptions(country).map((option) => (
+                  <option value="all">All Countries</option>
+                  {getCountryOptions().map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -329,10 +320,10 @@ const RectifyPdfModal = ({
                   className="form-select"
                   value={vendor}
                   onChange={(e) => setVendor(e.target.value)}
-                  disabled={loading || loadingVendors || !country}
+                  disabled={loading || loadingVendors}
                 >
                   <option value="">
-                    {loadingVendors ? "Loading vendors..." : country ? "Select Vendor" : "Select Country first"}
+                    {loadingVendors ? "Loading vendors..." : "Select Vendor"}
                   </option>
                   {availableVendorOptions.map((vendorValue) => (
                     <option key={vendorValue} value={vendorValue}>

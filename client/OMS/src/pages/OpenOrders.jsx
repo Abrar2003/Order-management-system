@@ -18,7 +18,7 @@ import {
 import "../App.css";
 
 const defaultFilters = {
-  country: "India",
+  country: "all",
   vendor: "all",
   brand: "all",
   status: "all",
@@ -114,7 +114,7 @@ const OpenOrders = ({ bucket = "open" }) => {
   const poBucket = normalizePoBucket(bucket);
   const pageMeta = PO_BUCKET_META[poBucket] || PO_BUCKET_META.open;
   const [searchParams, setSearchParams] = useSearchParams();
-  useRememberSearchParams(searchParams, setSearchParams, pageMeta.storageKey);
+  const restoringQuery = useRememberSearchParams(searchParams, setSearchParams, pageMeta.storageKey, { previousDefaultCountry: "India" });
   const initialSortBy = parseSortBy(searchParams.get("sort_by"));
   const initialSortOrder = parseSortOrder(
     searchParams.get("sort_order"),
@@ -130,7 +130,7 @@ const OpenOrders = ({ bucket = "open" }) => {
   const [sortBy, setSortBy] = useState(initialSortBy);
   const [sortOrder, setSortOrder] = useState(initialSortOrder);
   const [filters, setFilters] = useState(() => ({
-    country: normalizeFilterParam(searchParams.get("country"), "India"),
+    country: normalizeFilterParam(searchParams.get("country"), defaultFilters.country),
     vendor: normalizeFilterParam(searchParams.get("vendor"), "all"),
     brand: normalizeFilterParam(searchParams.get("brand"), "all"),
     status: normalizeFilterParam(searchParams.get("status"), "all"),
@@ -138,7 +138,7 @@ const OpenOrders = ({ bucket = "open" }) => {
     item_code: String(searchParams.get("item_code") || "").trim(),
   }));
   const [draftFilters, setDraftFilters] = useState(() => ({
-    country: normalizeFilterParam(searchParams.get("country"), "India"),
+    country: normalizeFilterParam(searchParams.get("country"), defaultFilters.country),
     vendor: normalizeFilterParam(searchParams.get("vendor"), "all"),
     brand: normalizeFilterParam(searchParams.get("brand"), "all"),
     status: normalizeFilterParam(searchParams.get("status"), "all"),
@@ -249,7 +249,7 @@ const OpenOrders = ({ bucket = "open" }) => {
   useEffect(() => {
     const currentQuery = searchParams.toString();
     const nextFilters = {
-      country: normalizeFilterParam(searchParams.get("country"), "India"),
+      country: normalizeFilterParam(searchParams.get("country"), defaultFilters.country),
       vendor: normalizeFilterParam(searchParams.get("vendor"), "all"),
       brand: normalizeFilterParam(searchParams.get("brand"), "all"),
       status: normalizeFilterParam(searchParams.get("status"), "all"),
@@ -296,10 +296,10 @@ const OpenOrders = ({ bucket = "open" }) => {
 
   useEffect(() => {
     const currentQuery = searchParams.toString();
-    if (syncedQuery !== currentQuery) return;
+    if (restoringQuery.current || syncedQuery !== currentQuery) return;
 
     const next = new URLSearchParams();
-    next.set("country", filters.country || "India");
+    next.set("country", filters.country);
     if (filters.vendor && filters.vendor !== "all") next.set("vendor", filters.vendor);
     if (filters.brand && filters.brand !== "all") next.set("brand", filters.brand);
     if (filters.status && filters.status !== "all") next.set("status", filters.status);
@@ -324,6 +324,7 @@ const OpenOrders = ({ bucket = "open" }) => {
     filters.vendor,
     limit,
     page,
+    restoringQuery,
     sortBy,
     sortOrder,
     searchParams,
@@ -429,7 +430,7 @@ const OpenOrders = ({ bucket = "open" }) => {
                   }
                 >
                   <option value="all">All Countries</option>
-                  {getCountryOptions(draftFilters.country).map((country) => (
+                  {getCountryOptions(draftFilters.country === "all" ? "" : draftFilters.country).map((country) => (
                     <option key={country.value} value={country.value}>
                       {country.label}
                     </option>

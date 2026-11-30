@@ -32,7 +32,7 @@ import { areSearchParamsEquivalent } from "../utils/searchParams";
 import "../App.css";
 
 const DEFAULT_LIMIT = 20;
-const DEFAULT_COUNTRY_FILTER = "India";
+const DEFAULT_COUNTRY_FILTER = "all";
 const LIMIT_OPTIONS = [10, 20, 50, 100];
 const QC_APPROVAL_FILE_TYPES = new Set(["cad_file", "assembly_file", "mounting_file"]);
 
@@ -294,7 +294,10 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  useRememberSearchParams(searchParams, setSearchParams, shippingMarkFiles ? "shipping-mark-files" : "item-files");
+  const restoringQuery = useRememberSearchParams(
+    searchParams, setSearchParams, shippingMarkFiles ? "shipping-mark-files" : "item-files",
+    { previousDefaultCountry: "India" },
+  );
 
   const { canEditPis, hasPermission } = usePermissions();
   const canUploadItemFiles = hasPermission("images_documents", "upload");
@@ -468,7 +471,7 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
 
   useEffect(() => {
     const currentQuery = searchParams.toString();
-    if (syncedQuery !== currentQuery) return;
+    if (restoringQuery.current || syncedQuery !== currentQuery) return;
 
     const next = new URLSearchParams();
     if (!shippingMarkFiles) next.set("file_type", activeFileType);
@@ -495,6 +498,7 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
     isQcApprovalMode,
     limit,
     page,
+    restoringQuery,
     searchInput,
     searchParams,
     setSearchParams,

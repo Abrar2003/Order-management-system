@@ -167,7 +167,7 @@ const OrderExportModal = ({
                   }
                 >
                   <option value="all">All Countries</option>
-                  {getCountryOptions(form.country).map((country) => (
+                  {getCountryOptions(form.country === "all" ? "" : form.country).map((country) => (
                     <option key={country.value} value={country.value}>
                       {country.label}
                     </option>

@@ -21,7 +21,7 @@ import { areSearchParamsEquivalent } from "../utils/searchParams";
 import "../App.css";
 
 const DEFAULT_LIMIT = 20;
-const DEFAULT_COUNTRY_FILTER = "India";
+const DEFAULT_COUNTRY_FILTER = "all";
 const LIMIT_OPTIONS = [10, 20, 50, 100];
 
 const parsePositiveInt = (value, fallback = 1) => {
@@ -89,7 +89,7 @@ const getPisWeight = (item, key) => {
 
 const PIS = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  useRememberSearchParams(searchParams, setSearchParams, "pis");
+  const restoringQuery = useRememberSearchParams(searchParams, setSearchParams, "pis", { previousDefaultCountry: "India" });
   const { canEditPis, hasPermission, role } = usePermissions();
   const canCheckPis = hasPermission("pis", "view") && isManagerLikeRole(role);
   const canUploadFinish = hasPermission("finishes", "upload");
@@ -229,7 +229,7 @@ const PIS = () => {
 
   useEffect(() => {
     const currentQuery = searchParams.toString();
-    if (syncedQuery !== currentQuery) return;
+    if (restoringQuery.current || syncedQuery !== currentQuery) return;
 
     const next = new URLSearchParams();
     const searchValue = normalizeSearchParam(searchInput);
@@ -249,6 +249,7 @@ const PIS = () => {
     countryFilter,
     limit,
     page,
+    restoringQuery,
     searchInput,
     searchParams,
     setSearchParams,
