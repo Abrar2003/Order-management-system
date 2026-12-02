@@ -1,3 +1,5 @@
+import { getCurrentQcRequest, resolveLatestInspectionRecordForRequestEntry } from "./qcRequests.js";
+
 export const ORDER_STATUS_SEQUENCE = [
   "Pending",
   "Under Inspection",
@@ -40,26 +42,6 @@ const normalizeRequestHistoryStatus = (value = "") => {
 const toStatusTimestamp = (value) => {
   const parsed = new Date(value).getTime();
   return Number.isNaN(parsed) ? 0 : parsed;
-};
-
-const resolveLatestRequestEntry = (requestHistory = []) => {
-  let latestEntry = null;
-  let latestTimestamp = -1;
-
-  (Array.isArray(requestHistory) ? requestHistory : []).forEach((entry, index) => {
-    const entryTimestamp = Math.max(
-      toStatusTimestamp(entry?.request_date || entry?.requested_date),
-      toStatusTimestamp(entry?.updatedAt || entry?.updated_at),
-      toStatusTimestamp(entry?.createdAt || entry?.created_at),
-      index,
-    );
-    if (entryTimestamp >= latestTimestamp) {
-      latestEntry = entry;
-      latestTimestamp = entryTimestamp;
-    }
-  });
-
-  return latestEntry;
 };
 
 const resolveLatestInspectionRecord = (inspectionRecords = []) => {
@@ -129,17 +111,14 @@ export const hasShipmentRecords = (order = {}) =>
 export const hasOpenQcRequest = (qc = {}, remainingInspectionQuantity = 0) => {
   if (!qc || remainingInspectionQuantity <= 0) return false;
 
-  const latestInspectionOpen = isOpenInspectionRecord(
-    resolveLatestInspectionRecord(qc?.inspection_record),
-  );
+  const latestRequest = getCurrentQcRequest(qc);
+  const latestInspection = latestRequest?._id
+    ? resolveLatestInspectionRecordForRequestEntry(qc.inspection_record, latestRequest)
+    : resolveLatestInspectionRecord(qc.inspection_record);
+  const latestInspectionOpen = isOpenInspectionRecord(latestInspection);
   if (latestInspectionOpen !== null) return latestInspectionOpen;
 
-  const requestHistory = Array.isArray(qc?.request_history)
-    ? qc.request_history
-    : [];
-
-  if (requestHistory.length > 0) {
-    const latestRequest = resolveLatestRequestEntry(requestHistory);
+  if (latestRequest) {
     return (
       normalizeRequestHistoryStatus(latestRequest?.status) === "open" &&
       toSafeOrderNumber(latestRequest?.quantity_requested, 0) > 0
@@ -176,7 +155,7 @@ export const getOrderProgress = ({ order = {}, qc = null } = {}) => {
     status = "Under Inspection";
   } else if (
     orderQuantity > 0 &&
-    passedQuantity >= orderQuantity &&
+    (!qcRecord || passedQuantity >= orderQuantity) &&
     shippedQuantity > 0
   ) {
     status = "Partial Shipped";

@@ -2,10 +2,11 @@ import { useRef, useState } from "react";
 import api from "../api/axios";
 import useBulkQcImageUpload from "../hooks/useBulkQcImageUpload";
 import { createQcImageUploadIntent } from "../services/qcImages.service";
-import { resolveLatestRequestEntry } from "../utils/qcRequests";
+import { getCurrentQcRequest } from "../utils/qcRequests";
 
 const MAX_GOODS_NOT_READY_IMAGES = 10;
 const GoodsNotReadyModal = ({ qc, onClose, onSuccess }) => {
+  const openedRequestId = useRef(getCurrentQcRequest(qc)?._id ?? null);
   const [reason, setReason] = useState("");
   const [images, setImages] = useState([]);
   const [error, setError] = useState("");
@@ -43,7 +44,7 @@ const GoodsNotReadyModal = ({ qc, onClose, onSuccess }) => {
           qcId: qc?._id,
           operation: "goods_not_ready",
           imageType: "goods_not_ready_images",
-          requestHistoryId: resolveLatestRequestEntry(qc?.request_history)?._id,
+          requestHistoryId: openedRequestId.current,
           comment: trimmedReason,
         });
         uploadIntentId = intentResponse?.data?.data?.intent_id || "";
@@ -60,6 +61,7 @@ const GoodsNotReadyModal = ({ qc, onClose, onSuccess }) => {
       }
       await api.patch(`/qc/goods-not-ready/${qc?._id}`, {
         reason: trimmedReason,
+        request_history_id: openedRequestId.current,
         image_upload_intent_id: uploadIntentId || undefined,
       });
       onSuccess?.();

@@ -2,6 +2,8 @@ const express = require("express");
 const auth = require("../middlewares/auth.middleware");
 const { requirePermission } = require("../middlewares/permission.middleware");
 const upload = require("../config/multer.config");
+const { invalidateCacheOnSuccess } = require("../middlewares/cache.middleware");
+const { invalidateQcCaches } = require("../services/cacheInvalidation.service");
 const tests = require("../controllers/tests.controller");
 
 const router = express.Router();
@@ -16,6 +18,7 @@ router.post(
   auth,
   requirePermission("qc", "edit"),
   upload.dropTestImageUpload,
+  invalidateCacheOnSuccess(invalidateQcCaches, { beforeResponse: true }),
   tests.submitDropTestRun,
 );
 router.patch("/:id", auth, requirePermission("qc", "edit"), upload.safeSingle("testing_guide"), tests.updateTest);

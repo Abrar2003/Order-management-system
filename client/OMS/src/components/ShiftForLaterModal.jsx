@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import api from "../api/axios";
 
 const ShiftForLaterModal = ({ qc, request, onClose, onSuccess }) => {
+  const openedRequestId = useRef(request?._id);
   const [remark, setRemark] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -17,7 +18,7 @@ const ShiftForLaterModal = ({ qc, request, onClose, onSuccess }) => {
       setSaving(true);
       setError("");
       const response = await api.patch(`/qc/${qc?._id}/shift-for-later`, {
-        request_history_id: request?._id,
+        request_history_id: openedRequestId.current,
         remark: normalizedRemark,
       });
       alert(response?.data?.message || "QC request shifted for later.");

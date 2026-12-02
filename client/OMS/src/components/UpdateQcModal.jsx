@@ -29,7 +29,9 @@ import {
   requiresInnerBarcode,
 } from "../utils/measuredSizeForm";
 import {
+  getCurrentQcRequest,
   getQcUserUpdateRequestAvailability,
+  resolveLatestInspectionRecordForRequestEntry,
   hasInspectionRecordActivity,
   isCurrentRequestInspectionRecordWithActivity,
 } from "../utils/qcRequests";
@@ -618,114 +620,6 @@ const getLatestInspectionRecord = (qc = {}) => {
   })[0] || null;
 };
 
-const getLatestRequestEntry = (qc = {}) =>
-  (Array.isArray(qc?.request_history) ? [...qc.request_history] : [])
-    .sort((left, right) => {
-      const leftTime = Math.max(
-        toSortableTimestamp(left?.request_date),
-        toSortableTimestamp(left?.updatedAt),
-        toSortableTimestamp(left?.createdAt),
-      );
-      const rightTime = Math.max(
-        toSortableTimestamp(right?.request_date),
-        toSortableTimestamp(right?.updatedAt),
-        toSortableTimestamp(right?.createdAt),
-      );
-      return rightTime - leftTime;
-    })[0] || null;
-
-const resolveLatestInspectionRecordForRequestEntry = (
-  inspectionRecords = [],
-  requestEntry = null,
-) => {
-  if (!requestEntry) return null;
-
-  const requestHistoryId = String(
-    requestEntry?._id ||
-    requestEntry?.request_history_id ||
-    requestEntry?.id ||
-    "",
-  ).trim();
-  const requestDateKey = toISODateString(
-    requestEntry?.request_date || requestEntry?.requested_date,
-  );
-  const requestInspectorId = String(
-    requestEntry?.inspector?._id ||
-    requestEntry?.inspector ||
-    requestEntry?.inspector_id ||
-    "",
-  ).trim();
-  const canUseDateFallbackRecord = (record = {}) => {
-    const linkedRequestHistoryId = String(record?.request_history_id || "").trim();
-    if (!requestHistoryId || !linkedRequestHistoryId) return true;
-    if (linkedRequestHistoryId === requestHistoryId) return true;
-    if (String(record?.status || "").trim().toLowerCase() === "transfered") {
-      return false;
-    }
-    return Number(record?.checked || 0) <= 0;
-  };
-
-  const findLatestMatchingRecord = (matcher) => {
-    let latestRecord = null;
-    let latestTimestamp = 0;
-
-    for (const record of Array.isArray(inspectionRecords) ? inspectionRecords : []) {
-      if (!matcher(record)) continue;
-
-      const recordTimestamp = Math.max(
-        toSortableTimestamp(record?.inspection_date),
-        toSortableTimestamp(record?.requested_date),
-        toSortableTimestamp(record?.createdAt),
-      );
-      if (!latestRecord || recordTimestamp >= latestTimestamp) {
-        latestRecord = record;
-        latestTimestamp = recordTimestamp;
-      }
-    }
-
-    return latestRecord;
-  };
-
-  if (requestHistoryId) {
-    const exactRequestHistoryMatch = findLatestMatchingRecord(
-      (record) =>
-        String(record?.request_history_id || "").trim() === requestHistoryId,
-    );
-    if (exactRequestHistoryMatch) {
-      return exactRequestHistoryMatch;
-    }
-  }
-
-  if (!requestDateKey) return null;
-
-  return (
-    findLatestMatchingRecord((record) => {
-      if (!canUseDateFallbackRecord(record)) return false;
-
-      const recordRequestedDate = toISODateString(
-        record?.requested_date || record?.inspection_date || record?.createdAt,
-      );
-      if (recordRequestedDate !== requestDateKey) return false;
-
-      if (!requestInspectorId) return true;
-
-      const recordInspectorId = String(
-        record?.inspector?._id || record?.inspector || "",
-      ).trim();
-      return !recordInspectorId || recordInspectorId === requestInspectorId;
-    }) ||
-    findLatestMatchingRecord((record) => {
-      if (!canUseDateFallbackRecord(record)) return false;
-
-      const recordRequestedDate = toISODateString(
-        record?.requested_date || record?.inspection_date || record?.createdAt,
-      );
-      return recordRequestedDate === requestDateKey;
-    }) ||
-    null
-  );
-};
-
 const toQuantityInputValue = (value) => {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0) return "";
@@ -881,7 +775,7 @@ const buildQcLabelRequirementMessage = ({
 
 const getLatestRequestedQuantity = (qc = {}) => {
   const requestHistory = Array.isArray(qc?.request_history) ? qc.request_history : [];
-  const latestRequestEntry = getLatestRequestEntry(qc);
+  const latestRequestEntry = getCurrentQcRequest(qc);
   const latestRequestedQuantity = Number(latestRequestEntry?.quantity_requested);
   if (Number.isFinite(latestRequestedQuantity) && latestRequestedQuantity > 0) {
     return latestRequestedQuantity;
@@ -1220,8 +1114,11 @@ const UpdateQcModal = ({
     !(isInspectionRecordUpdate && isCurrentUserLabelExempt);
   const qcBarcodeValidationLocked =
     requiresBarcodeValidation && !barcodeValidated;
-  const latestInspectionRecord = getLatestInspectionRecord(qc);
-  const latestRequestEntry = getLatestRequestEntry(qc);
+  const latestRequestEntry = getCurrentQcRequest(qc);
+  const latestInspectionRecord = latestRequestEntry
+    ? resolveLatestInspectionRecordForRequestEntry(qc?.inspection_record, latestRequestEntry)
+    : getLatestInspectionRecord(qc);
+  const openedRequestId = useRef(latestRequestEntry?._id ?? null);
   const qcUserRequestAvailability = useMemo(
     () => getQcUserUpdateRequestAvailability(qc, { currentUserId }),
     [qc, currentUserId],
@@ -2533,6 +2430,10 @@ const UpdateQcModal = ({
   };
 
   const handleSubmit = async () => {
+    if (!isInspectionRecordUpdate && openedRequestId.current !== (getCurrentQcRequest(qc)?._id ?? null)) {
+      setError("The QC request changed. Reopen the form before saving.");
+      return;
+    }
     if (!qc) return;
     setError("");
 
@@ -2612,7 +2513,7 @@ const UpdateQcModal = ({
     const inspectionRecords = Array.isArray(qc?.inspection_record)
       ? qc.inspection_record
       : [];
-    const latestRequestEntry = getLatestRequestEntry(qc);
+    const latestRequestEntry = getCurrentQcRequest(qc);
     const currentRequestInspectionRecord = isInspectionRecordUpdate
       ? inspectionRecord
       : isAdminRewriteMode
@@ -3709,6 +3610,7 @@ const UpdateQcModal = ({
       if (rejectionUploadIntentId) {
         payload.image_upload_intent_id = rejectionUploadIntentId;
       }
+      payload.request_history_id = openedRequestId.current;
       await api.patch(`/qc/update-qc/${qc._id}`, payload, {
         timeout: 20_000,
         headers: { "Idempotency-Key": requestKey },

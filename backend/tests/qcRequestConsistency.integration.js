@@ -1,0 +1,135 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { Types } = require("mongoose");
+const replicaSet = require("./helpers/labelReplicaSet");
+const Order = require("../models/order.model");
+const QC = require("../models/qc.model");
+const Inspection = require("../models/inspection.model");
+const User = require("../models/user.model");
+const Vendor = require("../models/vendor.model");
+const { getQCById, deleteInspectionRecord, updateQC } = require("../controllers/qc.controller");
+
+const oid = () => new Types.ObjectId();
+const admin = { _id: oid(), role: "admin", name: "Test admin" };
+const previous = { _id: oid(), role: "QC", name: "Previous inspector" };
+const assigned = { _id: oid(), role: "QC", name: "Assigned inspector" };
+const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+const vendor = { vendor_id: oid(), name: "Test vendor" };
+const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });
+
+const seedQc = async ({ requests = 1, links = [0], shipped = 0 } = {}) => {
+  const _id = oid();
+  const orderId = oid();
+  const orderMeta = { order_id: String(orderId), brand: "Giga", vendor };
+  const item = { item_code: String(_id), description: "QC fixture" };
+  const history = Array.from({ length: requests }, (_, index) => ({
+    _id: oid(), request_date: today, request_type: "FULL", quantity_requested: 10,
+    inspector: index === requests - 1 ? assigned._id : previous._id,
+    status: "open", createdBy: admin._id, createdAt: new Date(1000 + index * 2000),
+  }));
+  const inspections = links.map((index) => ({
+    _id: oid(), qc: _id, request_history_id: history[index]._id, inspector: history[index].inspector,
+    inspection_date: today, requested_date: today, status: "pending", vendor_requested: 10,
+    checked: 0, passed: 0, rejected: 0, labels_added: [], createdBy: admin._id,
+  }));
+  await Order.collection.insertOne({
+    _id: orderId, ...orderMeta, item, quantity: 10, qc_record: _id, total_po_cbm: 4,
+    status: shipped === 10 ? "Shipped" : shipped > 0 ? "Partial Shipped" : "Under Inspection",
+    shipment: shipped > 0 ? [{ container: "QC-SHIPMENT", quantity: shipped }] : [],
+  });
+  await QC.collection.insertOne({
+    _id, order: orderId, order_meta: orderMeta, item, inspector: assigned._id, request_date: today,
+    createdBy: admin._id,
+    request_type: "FULL", last_inspected_date: today, inspection_dates: [],
+    quantities: { client_demand: 10, quantity_requested: 10, pending: 10 },
+    request_history: history, inspection_record: inspections.map((entry) => entry._id),
+  });
+  if (inspections.length) await Inspection.collection.insertMany(inspections);
+  return { qcId: _id, orderId, history, inspections };
+};
+
+const read = async (qcId, user = admin) => {
+  const res = response();
+  await getQCById({ params: { id: String(qcId) }, user, get: () => "localhost", protocol: "http" }, res);
+  return res;
+};
+
+const remove = async (record, user = admin) => {
+  const res = response();
+  await deleteInspectionRecord({ params: { id: String(record.qc), recordId: String(record._id) }, user }, res);
+  return res;
+};
+
+test("QC request identity and deletion on a disposable MongoDB replica set", async (t) => {
+  const db = await replicaSet();
+  t.after(db.close);
+  await User.collection.insertMany([admin, previous, assigned]);
+  await Vendor.collection.insertOne({ _id: vendor.vendor_id, name: vendor.name, country: "India", is_active: true });
+
+  await t.test("same-day reassignment uses the saved current request even when the earlier inspection is missing", async () => {
+    const { qcId, history } = await seedQc({ requests: 2, links: [1] });
+    const detail = await read(qcId, assigned);
+    assert.equal(detail.statusCode, 200, detail.body?.message);
+    assert.equal(String(detail.body.data.latest_request_history_id), String(history[1]._id));
+    assert.equal(detail.body.data.current_request_actions.can_update, true);
+    assert.equal(detail.body.data.current_request_actions.can_run_tests, true);
+    assert.equal(detail.body.data.inspection_record.length, 1);
+
+    const stale = response();
+    await updateQC({ params: { id: String(qcId) }, body: { request_history_id: String(history[0]._id) },
+      user: assigned, get: () => undefined }, stale);
+    assert.equal(stale.statusCode, 409, stale.body?.message);
+    assert.equal(stale.body.code, "QC_REQUEST_CHANGED");
+  });
+
+  await t.test("deleting one inspection preserves a request still linked to another inspection", async () => {
+    const { qcId, inspections, history } = await seedQc({ links: [0, 0] });
+    const result = await remove(inspections[0]);
+    assert.equal(result.statusCode, 200, result.body?.message);
+    assert.equal(result.body.deleted_request_history_id, null);
+    assert.equal(await Inspection.exists({ _id: inspections[0]._id }), null);
+    for (const user of [admin, assigned]) {
+      const detail = await read(qcId, user);
+      assert.equal(detail.statusCode, 200, detail.body?.message);
+      assert.deepEqual(detail.body.data.inspection_record.map(({ _id }) => String(_id)), [String(inspections[1]._id)]);
+      assert.equal(String(detail.body.data.latest_request_history_id), String(history[0]._id));
+    }
+  });
+
+  await t.test("deleting the last inspection preserves existing shipment status and CBM", async () => {
+    for (const [quantity, expected] of [[3, "Partial Shipped"], [10, "Shipped"]]) {
+      const { qcId, orderId, inspections } = await seedQc({ shipped: quantity });
+      const result = await remove(inspections[0]);
+      assert.equal(result.statusCode, 200, result.body?.message);
+      assert.equal(result.body.qc_deleted, true);
+      assert.equal((await read(qcId)).statusCode, 404);
+      const order = await Order.findById(orderId).lean();
+      assert.equal(order.qc_record, null);
+      assert.equal(order.status, expected);
+      assert.equal(order.total_po_cbm, 4);
+      assert.equal(order.shipment[0].quantity, quantity);
+    }
+  });
+
+  await t.test("deleting the only inspection preserves a separate open request", async () => {
+    const { qcId, history, inspections } = await seedQc({ requests: 2, links: [0] });
+    const result = await remove(inspections[0]);
+    assert.equal(result.statusCode, 200, result.body?.message);
+    assert.equal(result.body.deleted_request_history_id, String(history[0]._id));
+    const detail = await read(qcId);
+    assert.equal(detail.statusCode, 200, detail.body?.message);
+    assert.equal(String(detail.body.data.latest_request_history_id), String(history[1]._id));
+    assert.equal(detail.body.data.inspection_record.length, 0);
+  });
+
+  await t.test("a failure updating the linked order rolls back the inspection deletion", async (subtest) => {
+    const { qcId, orderId, inspections } = await seedQc();
+    subtest.mock.method(Order.prototype, "save", async () => { throw new Error("Simulated write failure"); });
+    subtest.mock.method(console, "error", () => {});
+    const result = await remove(inspections[0]);
+    assert.equal(result.statusCode, 500);
+    assert.ok(await Inspection.exists({ _id: inspections[0]._id }));
+    assert.ok(await QC.exists({ _id: qcId }));
+    assert.ok(await Order.exists({ _id: orderId, qc_record: qcId }));
+  });
+});

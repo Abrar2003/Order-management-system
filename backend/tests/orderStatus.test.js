@@ -49,3 +49,14 @@ test("a pending latest inspection remains under inspection", () => {
 
   assert.equal(progress.status, "Under Inspection");
 });
+
+test("a completed inspection for another request does not hide the current open request", () => {
+  const progress = deriveOrderProgress({
+    orderEntry: { quantity: 30 },
+    qcRecord: {
+      request_history: [{ _id: "current", status: "open", quantity_requested: 20 }],
+      inspection_record: [{ request_history_id: "previous", status: "Inspection Done", checked: 10 }],
+    },
+  });
+  assert.equal(progress.status, "Under Inspection");
+});

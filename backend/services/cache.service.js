@@ -29,6 +29,9 @@ let lastUnavailableLogAt = 0;
 
 const normalizeText = (value) => String(value ?? "").trim();
 
+const isVersionedCachePrefix = (prefix) => prefix === "qc" || prefix === "reports";
+const cacheGenerationKey = (prefix) => `oms:cache-generation:${prefix}`;
+
 const withTimeout = (promise, timeoutMs, label = "operation") =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -167,6 +170,33 @@ const deleteCacheByPattern = async (pattern) => {
   }
 };
 
+const getCacheGeneration = async (prefix) => {
+  const client = await getClient();
+  if (!client) return null;
+  try {
+    const key = cacheGenerationKey(prefix);
+    const current = await client.get(key);
+    if (current !== null) return current;
+    const initial = crypto.randomUUID();
+    return await client.set(key, initial, "NX") ? initial : client.get(key);
+  } catch (error) {
+    markCacheUnavailable(error);
+    return null;
+  }
+};
+
+const advanceCacheGeneration = async (prefix) => {
+  const client = await getClient();
+  if (!client) return 0;
+  try {
+    await client.set(cacheGenerationKey(prefix), crypto.randomUUID());
+    return 0;
+  } catch (error) {
+    markCacheUnavailable(error);
+    return 0;
+  }
+};
+
 const sanitizePrefix = (prefix = "route") =>
   normalizeText(prefix)
     .toLowerCase()
@@ -227,6 +257,9 @@ module.exports = {
   setCache,
   deleteCache,
   deleteCacheByPattern,
+  isVersionedCachePrefix,
+  getCacheGeneration,
+  advanceCacheGeneration,
   buildCacheKey,
   withCache,
 };

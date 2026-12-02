@@ -90,9 +90,13 @@ const {
   deriveGroupedOrderStatus,
   deriveOrderProgress,
   deriveOrderStatus,
+  getInspectionRecordsForRequestEntry,
+  getShipmentQuantityTotal,
   normalizeOrderStatus,
+  resolveLatestRequestEntry,
 } = require("../helpers/orderStatus");
 const { buildRequirementStatus } = require("../helpers/dropTest");
+const { userHasPermission } = require("../services/permission.service");
 const { findDropTestWaiver } = require("../services/dropTestRequirement.service");
 const {
   QC_IMAGE_UPLOAD_MODES,
@@ -2466,134 +2470,23 @@ const applyQcItemDetailsPatch = (qcDoc, patch = {}) => {
   }
 };
 
-const resolveLatestRequestEntry = (requestHistory = []) => {
-  if (!Array.isArray(requestHistory) || requestHistory.length === 0)
-    return null;
-  return requestHistory[requestHistory.length - 1] || null;
-};
-
-const resolveLatestInspectionRecordForRequestEntry = (
-  inspectionRecords = [],
-  requestEntry = null,
-  options = {},
-) => {
-  if (!requestEntry) return null;
-
-  const allowDateFallbackWithLinkedRecords =
-    options?.allowDateFallbackWithLinkedRecords !== false;
-  const requestHistoryId = String(
-    requestEntry?._id ||
-      requestEntry?.request_history_id ||
-      requestEntry?.id ||
-      "",
-  ).trim();
-  const requestDateKey = toISODateString(
-    requestEntry?.request_date || requestEntry?.requested_date,
-  );
-  const requestInspectorId = String(
-    requestEntry?.inspector?._id ||
-      requestEntry?.inspector ||
-      requestEntry?.inspector_id ||
-      "",
-  ).trim();
-  const canUseDateFallbackRecord = (record = {}) => {
-    const linkedRequestHistoryId = String(record?.request_history_id || "").trim();
-    if (!allowDateFallbackWithLinkedRecords && linkedRequestHistoryId) {
-      return false;
-    }
-    if (!requestHistoryId || !linkedRequestHistoryId) return true;
-    if (linkedRequestHistoryId === requestHistoryId) return true;
-    if (
-      isInspectionStatusMatching(
-        record?.status,
-        INSPECTION_RECORD_STATUS.TRANSFERRED,
-      )
-    ) {
-      return false;
-    }
-    return toNonNegativeNumber(record?.checked, 0) <= 0;
-  };
-
-  const findLatestMatchingRecord = (matcher) => {
-    let latestRecord = null;
-    let latestTimestamp = 0;
-
-    for (const record of Array.isArray(inspectionRecords) ? inspectionRecords : []) {
-      if (!matcher(record)) continue;
-
-      const recordTimestamp = Math.max(
-        toSortableTimestamp(record?.inspection_date),
-        toSortableTimestamp(record?.requested_date),
-        toSortableTimestamp(record?.createdAt),
-      );
-      if (!latestRecord || recordTimestamp >= latestTimestamp) {
-        latestRecord = record;
-        latestTimestamp = recordTimestamp;
-      }
-    }
-
-    return latestRecord;
-  };
-
-  const candidateRecords = [];
-
-  if (requestHistoryId) {
-    const exactRequestHistoryMatch = findLatestMatchingRecord(
-      (record) =>
-        String(record?.request_history_id || "").trim() === requestHistoryId,
+const resolveLatestInspectionRecordForRequestEntry = (inspectionRecords = [], requestEntry = null) =>
+  getInspectionRecordsForRequestEntry(inspectionRecords, requestEntry).reduce((latest, candidate) => {
+    const timestamp = (record) => Math.max(
+      toSortableTimestamp(record?.inspection_date),
+      toSortableTimestamp(record?.requested_date),
+      toSortableTimestamp(record?.createdAt),
     );
-    if (exactRequestHistoryMatch) {
-      return exactRequestHistoryMatch;
-    }
-  }
+    return !latest || timestamp(candidate) >= timestamp(latest) ? candidate : latest;
+  }, null);
 
-  if (requestDateKey) {
-    candidateRecords.push(
-      findLatestMatchingRecord((record) => {
-        if (!canUseDateFallbackRecord(record)) return false;
-
-        const recordRequestedDate = toISODateString(
-          record?.requested_date || record?.inspection_date || record?.createdAt,
-        );
-        if (recordRequestedDate !== requestDateKey) return false;
-
-        if (!requestInspectorId) return true;
-
-        const recordInspectorId = String(
-          record?.inspector?._id || record?.inspector || "",
-        ).trim();
-        return !recordInspectorId || recordInspectorId === requestInspectorId;
-      }),
-    );
-    candidateRecords.push(
-      findLatestMatchingRecord((record) => {
-        if (!canUseDateFallbackRecord(record)) return false;
-
-        const recordRequestedDate = toISODateString(
-          record?.requested_date || record?.inspection_date || record?.createdAt,
-        );
-        return recordRequestedDate === requestDateKey;
-      }),
-    );
-  }
-
-  let latestRecord = null;
-  let latestTimestamp = 0;
-  for (const candidate of candidateRecords) {
-    if (!candidate) continue;
-
-    const candidateTimestamp = Math.max(
-      toSortableTimestamp(candidate?.inspection_date),
-      toSortableTimestamp(candidate?.requested_date),
-      toSortableTimestamp(candidate?.createdAt),
-    );
-    if (!latestRecord || candidateTimestamp >= latestTimestamp) {
-      latestRecord = candidate;
-      latestTimestamp = candidateTimestamp;
-    }
-  }
-
-  return latestRecord;
+const requireCurrentRequest = (req, res, latestRequest) => {
+  if (String(req.body?.request_history_id || "") === String(latestRequest?._id || "")) return true;
+  res.status(409).json({
+    code: "QC_REQUEST_CHANGED",
+    message: "The QC request changed. Refresh and reopen the form before saving.",
+  });
+  return false;
 };
 
 const syncRequestHistoryInspectorsFromInspections = (
@@ -2606,7 +2499,6 @@ const syncRequestHistoryInspectorsFromInspections = (
     const latestInspection = resolveLatestInspectionRecordForRequestEntry(
       inspectionRecords,
       requestEntry,
-      { allowDateFallbackWithLinkedRecords: false },
     );
     const nextInspectorId = String(
       latestInspection?.inspector?._id || latestInspection?.inspector || "",
@@ -2659,58 +2551,6 @@ const resolveRequestedQuantityFromQc = (qcDoc = {}) => {
   }
 
   return 0;
-};
-
-const getInspectionRecordsForRequestEntry = (
-  inspectionRecords = [],
-  requestEntry = null,
-) => {
-  if (!requestEntry) return [];
-
-  const records = Array.isArray(inspectionRecords) ? inspectionRecords : [];
-  const requestHistoryId = String(
-    requestEntry?._id ||
-      requestEntry?.request_history_id ||
-      requestEntry?.id ||
-      "",
-  ).trim();
-  const requestDateKey = toISODateString(
-    requestEntry?.request_date || requestEntry?.requested_date,
-  );
-  const requestInspectorId = String(
-    requestEntry?.inspector?._id ||
-      requestEntry?.inspector ||
-      requestEntry?.inspector_id ||
-      "",
-  ).trim();
-
-  if (requestHistoryId) {
-    const exactMatches = records.filter(
-      (record) => String(record?.request_history_id || "").trim() === requestHistoryId,
-    );
-    if (exactMatches.length > 0) return exactMatches;
-  }
-
-  if (!requestDateKey) return [];
-
-  return records.filter((record) => {
-    const linkedRequestHistoryId = String(record?.request_history_id || "").trim();
-    if (requestHistoryId && linkedRequestHistoryId && linkedRequestHistoryId !== requestHistoryId) {
-      return false;
-    }
-
-    const recordRequestedDate = toISODateString(
-      record?.requested_date || record?.inspection_date || record?.createdAt,
-    );
-    if (recordRequestedDate !== requestDateKey) return false;
-
-    if (!requestInspectorId) return true;
-
-    const recordInspectorId = String(
-      record?.inspector?._id || record?.inspector || "",
-    ).trim();
-    return !recordInspectorId || recordInspectorId === requestInspectorId;
-  });
 };
 
 const resolveLatestInspectionRecordFromList = (inspectionRecords = []) => {
@@ -3076,6 +2916,28 @@ const buildInspectionBarcodeSnapshotFromQc = (qcDoc = {}) => {
   };
 };
 
+const findInspectionForRequest = async ({
+  qcId, requestHistoryId, inspectorId, requestDate, allowDateFallback = true, restrictToInspectorId = "",
+}) => {
+  if (requestHistoryId) {
+    const exact = await Inspection.findOne({
+      qc: qcId,
+      request_history_id: requestHistoryId,
+      ...(restrictToInspectorId ? { inspector: restrictToInspectorId } : {}),
+    }).sort({ createdAt: -1 });
+    if (exact) return exact;
+  }
+  const legacyInspectorId = restrictToInspectorId || inspectorId;
+  if (!allowDateFallback || !legacyInspectorId) return null;
+  const legacy = await Inspection.find({
+    qc: qcId,
+    inspector: legacyInspectorId,
+    requested_date: requestDate,
+    request_history_id: null,
+  }).limit(2);
+  return legacy.length === 1 ? legacy[0] : null;
+};
+
 const upsertInspectionRecordForRequest = async ({
   qcDoc,
   inspectorId,
@@ -3119,25 +2981,14 @@ const upsertInspectionRecordForRequest = async ({
     return null;
   }
 
-  let inspectionRecord = null;
-  const inspectorMatch = restrictToInspectorId
-    ? { inspector: restrictToInspectorId }
-    : {};
-  if (requestHistoryId && mongoose.Types.ObjectId.isValid(requestHistoryId)) {
-    inspectionRecord = await Inspection.findOne({
-      qc: qcDoc._id,
-      request_history_id: requestHistoryId,
-      ...inspectorMatch,
-    }).sort({ createdAt: -1 });
-  }
-
-  if (!inspectionRecord && allowRequestedDateFallback) {
-    inspectionRecord = await Inspection.findOne({
-      qc: qcDoc._id,
-      requested_date: resolvedRequestDate,
-      ...inspectorMatch,
-    }).sort({ createdAt: -1 });
-  }
+  let inspectionRecord = await findInspectionForRequest({
+    qcId: qcDoc._id,
+    requestHistoryId,
+    inspectorId: resolvedInspectorId,
+    requestDate: resolvedRequestDate,
+    allowDateFallback: allowRequestedDateFallback,
+    restrictToInspectorId,
+  });
 
   const requestedQty = toNonNegativeNumber(requestedQuantity, 0);
   const pendingAfter = toNonNegativeNumber(
@@ -6035,6 +5886,7 @@ const updateQC = async (req, res) => {
     const latestRequestEntry = resolveLatestRequestEntry(
       qc?.request_history || [],
     );
+    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||
@@ -6979,7 +6831,7 @@ const updateQC = async (req, res) => {
       currentAggregateMetrics.totalEffectivePassed;
     const currentVendorOfferedTotal =
       currentAggregateMetrics.totalVendorOffered;
-    const currentRequestInspectionRecord = allowAdminRewrite
+    const currentRequestInspectionRecord = allowAdminRewrite && !latestRequestEntry
       ? resolveLatestInspectionRecordFromList(beforeInspectionRecords)
       : resolveLatestInspectionRecordForRequestEntry(
           beforeInspectionRecords,
@@ -9937,6 +9789,7 @@ const markGoodsNotReady = async (req, res) => {
     const imageUploadIntentId = normalizeText(
       req.body?.image_upload_intent_id || req.body?.imageUploadIntentId,
     );
+    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||
@@ -10222,6 +10075,7 @@ const rejectAllQc = async (req, res) => {
     const latestRequestEntry = resolveLatestRequestEntry(
       qc?.request_history || [],
     );
+    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||
@@ -10331,26 +10185,13 @@ const rejectAllQc = async (req, res) => {
     const inspectionBarcodeSnapshot = buildInspectionBarcodeSnapshotFromQc(qc);
 
     const requestHistoryId = latestRequestEntry?._id || null;
-    const inspectorMatch =
-      normalizedRole === "qc" && !hasElevatedAccess
-        ? { inspector: currentUserId }
-        : {};
-    let inspectionRecord = null;
-    if (requestHistoryId && mongoose.Types.ObjectId.isValid(requestHistoryId)) {
-      inspectionRecord = await Inspection.findOne({
-        qc: qc._id,
-        request_history_id: requestHistoryId,
-        ...inspectorMatch,
-      }).sort({ createdAt: -1 });
-    }
-
-    if (!inspectionRecord) {
-      inspectionRecord = await Inspection.findOne({
-        qc: qc._id,
-        requested_date: requestedDateForRecord,
-        ...inspectorMatch,
-      }).sort({ createdAt: -1 });
-    }
+    let inspectionRecord = await findInspectionForRequest({
+      qcId: qc._id,
+      requestHistoryId,
+      inspectorId: inspectionInspectorId,
+      requestDate: requestedDateForRecord,
+      restrictToInspectorId: normalizedRole === "qc" && !hasElevatedAccess ? currentUserId : "",
+    });
 
     if (!inspectionRecord) {
       inspectionRecord = new Inspection({
@@ -11960,7 +11801,6 @@ exports.getDailyReport = async (req, res) => {
           const latestInspection = resolveLatestInspectionRecordForRequestEntry(
             alignedRequestInspectionsByQcId.get(qcId) || [],
             requestEntry,
-            { allowDateFallbackWithLinkedRecords: false },
           );
           if (!latestInspection) return null;
           const latestInspectionDateKey =
@@ -13591,10 +13431,28 @@ exports.getQCById = async (req, res) => {
       };
     }
 
+    const currentRequest = resolveLatestRequestEntry(qcData.request_history);
+    const userId = String(req.user?._id || req.user?.id || "");
+    const readOnly = isQcUser && !ownsQc(req.user, qc);
+    const availability = isQcUser
+      ? getQcUserLatestRequestAvailability(qcData, sortedInspectionRecords, { currentUserId: userId })
+      : null;
+    const hasRequest = Boolean(currentRequest) || toNonNegativeNumber(qcData.quantities?.quantity_requested, 0) > 0;
+    const isManager = isManagerLikeRole(req.user?.role);
+    const hasEditPermission = (isQcUser || isManager) && await userHasPermission(req.user, "qc", "edit");
+    const canUpdate = hasEditPermission && !readOnly && hasRequest && (isManager || Boolean(availability?.isAvailable));
+    const currentInspectorId = String(currentRequest?.inspector?._id || currentRequest?.inspector || qc.inspector?._id || qc.inspector || "");
+    const canRunTests = hasEditPermission && !readOnly && isQcUser && Boolean(userId) && currentInspectorId === userId;
+    const editPermissionMessage = "Your role does not have permission to update QC records.";
+    const updateDisabledReason = !hasRequest
+      ? "QC is not requested yet. Align QC request before updating."
+      : (isQcUser || isManager) && !hasEditPermission
+        ? editPermissionMessage
+        : availability?.reason || "Only admin, manager, or aligned QC can update this record.";
     res.json({
       data: {
         ...qcData,
-        read_only: isQcUser && !ownsQc(req.user, qc),
+        read_only: readOnly,
         shipping_mark_updated: Boolean(itemMaster?.shipping_mark_updated),
         item_master: itemMasterWithSignedUrls,
         qc_images: qcImagesWithSignedUrls,
@@ -13611,8 +13469,15 @@ exports.getQCById = async (req, res) => {
             }
           : qcData?.rejected_image || null,
         labels: sortedLabels,
-        latest_request_history_id:
-          resolveLatestRequestEntry(qcData.request_history)?._id || null,
+        latest_request_history_id: currentRequest?._id || null,
+        current_request_actions: {
+          can_update: canUpdate,
+          update_disabled_reason: canUpdate ? "" : updateDisabledReason,
+          can_run_tests: canRunTests,
+          run_tests_disabled_reason: canRunTests ? "" : isQcUser && !hasEditPermission
+            ? editPermissionMessage
+            : "Only the assigned QC inspector can run tests.",
+        },
         request_history: sortedRequestHistory,
         inspection_record: signedInspectionRecords.map((record) => ({ ...record, ...getInspectionPassedFields(record, qcData) })),
       },
@@ -14750,7 +14615,7 @@ exports.editInspectionRecords = async (req, res) =>
     res,
   });
 
-exports.deleteInspectionRecord = async (req, res) => {
+const deleteInspectionRecord = async (req, res) => {
   try {
     const normalizedRole = normalizeUserRoleKey(req.user?.role);
     const canDeleteInspectionRecord = isStrictAdminRoleKey(normalizedRole);
@@ -14775,7 +14640,7 @@ exports.deleteInspectionRecord = async (req, res) => {
     const qc = await QC.findById(qcId).populate({
       path: "order",
       match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
-      select: "_id status quantity shipment order_id brand vendor item qc_record",
+      select: "_id status quantity shipment order_id brand vendor item qc_record total_po_cbm",
     });
     if (!qc || !qc.order) {
       return res.status(404).json({ message: "QC record not found" });
@@ -14790,29 +14655,22 @@ exports.deleteInspectionRecord = async (req, res) => {
     }
     const existingInspectionDocs = await Inspection.find({ qc: qc._id }).lean();
     const beforeQcSnapshot = buildQcEditLogSnapshot(qc.toObject(), existingInspectionDocs);
-    const linkedOrderBefore =
-      qc?.order && mongoose.Types.ObjectId.isValid(qc.order)
-        ? await Order.findOne(applyDataAccessMatch({ _id: qc.order }, req.user))
-        : null;
-    const beforeOrderSnapshot = buildOrderAuditSnapshotForQc(linkedOrderBefore);
-
-    qc.inspection_record = (
-      Array.isArray(qc.inspection_record) ? qc.inspection_record : []
-    ).filter((entryId) => String(entryId) !== String(inspection._id));
-
-    const deletedRequestHistoryId = String(
-      inspection?.request_history_id || "",
-    ).trim();
+    const orderRecord = qc.order;
+    const beforeOrderSnapshot = buildOrderAuditSnapshotForQc(orderRecord);
 
     const remainingInspections = await Inspection.find({
       qc: qc._id,
       _id: { $ne: inspection._id },
     })
       .select(
-        "inspection_date requested_date createdAt inspector labels_added request_history_id checked passed rejected vendor_requested vendor_offered label_ranges goods_not_ready status barcode master_barcode inner_barcode packed_size finishing branding remarks cbm",
+        "inspection_date requested_date createdAt inspector labels_added request_history_id checked passed rejected vendor_requested vendor_offered label_ranges goods_not_ready status barcode master_barcode inner_barcode packed_size finishing branding remarks cbm test_requirement_pending aql_passed request_type",
       )
       .lean();
 
+    qc.inspection_record = remainingInspections.map((entry) => entry._id);
+    const requestHistoryId = String(inspection?.request_history_id || "");
+    const removeRequest = requestHistoryId && !remainingInspections.some((entry) => String(entry.request_history_id || "") === requestHistoryId);
+    const deletedRequestHistoryId = removeRequest ? requestHistoryId : null;
     if (deletedRequestHistoryId && Array.isArray(qc.request_history)) {
       qc.request_history = qc.request_history.filter(
         (entry) => String(entry?._id || "").trim() !== deletedRequestHistoryId,
@@ -14824,11 +14682,15 @@ exports.deleteInspectionRecord = async (req, res) => {
         Array.isArray(entry?.labels_added) ? entry.labels_added : [],
       ),
     );
-    const shouldDeleteQcRecord = remainingInspections.length === 0;
+    const hasRemainingRequest = qc.request_history?.some((entry) =>
+      [REQUEST_HISTORY_STATUS.OPEN, REQUEST_HISTORY_STATUS.INSPECTED].includes(normalizeRequestHistoryStatus(entry.status)),
+    );
+    const shouldDeleteQcRecord = remainingInspections.length === 0 && !hasRemainingRequest;
 
     if (!shouldDeleteQcRecord) {
       recalculateQcAggregateQuantities(qc, remainingInspections);
       qc.labels = recalculatedLabels;
+      qc.test_requirement_pending = remainingInspections.some((entry) => entry.test_requirement_pending);
 
       syncQcRequestHistoryStatuses(qc, remainingInspections, {
         user: req.user,
@@ -14880,13 +14742,16 @@ exports.deleteInspectionRecord = async (req, res) => {
         if (latestRecord.cbm) {
           qc.cbm = latestRecord.cbm;
         }
+      } else {
+        qc.cbm = buildNormalizedCbmSnapshot();
       }
 
       qc.updated_by = buildAuditActor(req.user);
       await qc.save();
     }
 
-    await Inspection.deleteOne({ _id: inspection._id });
+    const deletion = await Inspection.deleteOne({ _id: inspection._id, qc: qc._id });
+    if (!deletion.deletedCount) return res.status(409).json({ message: "The inspection changed. Refresh and try again." });
     await mirrorInspectionLabelUsageProjection({
       inspection: {
         _id: inspection._id,
@@ -14898,20 +14763,26 @@ exports.deleteInspectionRecord = async (req, res) => {
 
     await recalculateInspectorUsedLabels([inspection.inspector]);
 
-    const orderId = qc?.order?._id || qc.order;
-    const orderRecord = await Order.findOne(
-      applyDataAccessMatch({ _id: orderId }, req.user),
-    );
+    const deleted = {
+      deleted_inspection_record_id: String(inspection._id),
+      deleted_request_history_id: deletedRequestHistoryId,
+    };
+
+    if (shouldDeleteQcRecord || !CLOSED_ORDER_STATUSES.includes(orderRecord.status)) {
+      if (shouldDeleteQcRecord) orderRecord.qc_record = null;
+      if (!CLOSED_ORDER_STATUSES.includes(orderRecord.status)) {
+        applyQcOrderStatus(shouldDeleteQcRecord ? null : qc, orderRecord);
+      }
+      const storedCbm = orderRecord.total_po_cbm;
+      await applyTotalPoCbmToOrder(orderRecord);
+      if (!orderRecord.total_po_cbm && (orderRecord.status === "Shipped" || getShipmentQuantityTotal(orderRecord.shipment) > 0)) {
+        orderRecord.total_po_cbm = storedCbm;
+      }
+      orderRecord.updated_by = buildAuditActor(req.user);
+      await orderRecord.save();
+    }
 
     if (shouldDeleteQcRecord) {
-      if (orderRecord) {
-        orderRecord.qc_record = null;
-        orderRecord.status = "Pending";
-        orderRecord.total_po_cbm = 0;
-        orderRecord.updated_by = buildAuditActor(req.user);
-        await orderRecord.save();
-      }
-
       await QC.deleteOne({ _id: qc._id });
 
       await createQcEditLog({
@@ -14930,23 +14801,16 @@ exports.deleteInspectionRecord = async (req, res) => {
           orderDoc: orderRecord,
           beforeSnapshot: beforeOrderSnapshot,
           afterSnapshot: buildOrderAuditSnapshotForQc(orderRecord),
-          extraRemarks: ["Order reset after QC record deletion."],
+          extraRemarks: ["Order progress recalculated after QC record deletion."],
         });
       }
 
       return res.status(200).json({
-        message:
-          "Last inspection record deleted. QC record removed and order moved to Pending.",
+        ...deleted,
+        message: "Last inspection record deleted. QC record removed and order progress recalculated.",
         qc_deleted: true,
         data: null,
       });
-    }
-
-    if (orderRecord && !CLOSED_ORDER_STATUSES.includes(orderRecord.status)) {
-      applyQcOrderStatus(qc, orderRecord);
-      orderRecord.updated_by = buildAuditActor(req.user);
-      await applyQcOrderPoCbm(orderRecord);
-      await orderRecord.save();
     }
 
     await createQcEditLog({
@@ -14977,14 +14841,23 @@ exports.deleteInspectionRecord = async (req, res) => {
     }
 
     return res.status(200).json({
+      ...deleted,
+      latest_request_history_id: resolveLatestRequestEntry(qc.request_history)?._id || null,
       message: "Inspection record deleted successfully",
       data: qc,
     });
   } catch (err) {
     console.error("Delete Inspection Record Error:", err);
-    return res.status(500).json({ message: err.message });
+    throw err;
   }
 };
+
+exports.deleteInspectionRecord = (req, res) => runTransactionalController({
+  connection: mongoose.connection,
+  handler: deleteInspectionRecord,
+  req,
+  res,
+});
 
 exports.syncInspectionStatuses = async (req, res) => {
   try {

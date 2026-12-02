@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import api from "../api/axios";
 import useBulkQcImageUpload from "../hooks/useBulkQcImageUpload";
 import { createQcImageUploadIntent } from "../services/qcImages.service";
-import { resolveLatestRequestEntry } from "../utils/qcRequests";
+import { getCurrentQcRequest } from "../utils/qcRequests";
 
 const RejectAllModal = ({ qc, onClose, onSuccess }) => {
+  const openedRequestId = useRef(getCurrentQcRequest(qc)?._id ?? null);
   const [reason, setReason] = useState("");
   const [imageFile, setImageFile] = useState(null);
   const [error, setError] = useState("");
@@ -33,7 +34,7 @@ const RejectAllModal = ({ qc, onClose, onSuccess }) => {
         qcId: qc?._id,
         operation: "reject_all",
         imageType: "rejected_images",
-        requestHistoryId: resolveLatestRequestEntry(qc?.request_history)?._id,
+        requestHistoryId: openedRequestId.current,
         comment: trimmedReason,
       });
       const uploadIntentId = intentResponse?.data?.data?.intent_id;
@@ -50,6 +51,7 @@ const RejectAllModal = ({ qc, onClose, onSuccess }) => {
       }
       await api.patch(`/qc/reject-all/${qc?._id}`, {
         reason: trimmedReason,
+        request_history_id: openedRequestId.current,
         image_upload_intent_id: uploadIntentId,
       });
       onSuccess?.();

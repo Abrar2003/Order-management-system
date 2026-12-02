@@ -1,3 +1,5 @@
+const { toDateOnlyIso } = require("./dateOnly");
+
 const ORDER_STATUS_SEQUENCE = [
   "Pending",
   "Under Inspection",
@@ -41,27 +43,8 @@ const normalizeRequestHistoryStatus = (value = "") => {
   return normalized;
 };
 
-const resolveLatestRequestEntry = (requestHistory = []) => {
-  const entries = Array.isArray(requestHistory) ? requestHistory : [];
-  let latestEntry = null;
-  let latestTimestamp = -1;
-
-  entries.forEach((entry, index) => {
-    const entryTimestamp = Math.max(
-      toSortableTimestamp(entry?.request_date || entry?.requested_date),
-      toSortableTimestamp(entry?.updatedAt || entry?.updated_at),
-      toSortableTimestamp(entry?.createdAt || entry?.created_at),
-      index,
-    );
-
-    if (entryTimestamp >= latestTimestamp) {
-      latestEntry = entry;
-      latestTimestamp = entryTimestamp;
-    }
-  });
-
-  return latestEntry;
-};
+const resolveLatestRequestEntry = (requestHistory = []) =>
+  Array.isArray(requestHistory) ? requestHistory.at(-1) || null : null;
 
 const resolveLatestInspectionRecord = (inspectionRecords = []) => {
   const entries = (Array.isArray(inspectionRecords) ? inspectionRecords : [])
@@ -158,23 +141,57 @@ const resolveShippedQuantity = ({
   return Math.min(totalQuantity, resolvedQuantity);
 };
 
+const getInspectionRecordsForRequestEntry = (
+  inspectionRecords = [],
+  requestEntry = null,
+) => {
+  if (!requestEntry) return [];
+
+  const records = Array.isArray(inspectionRecords) ? inspectionRecords : [];
+  const requestHistoryId = String(
+    requestEntry?._id ||
+      requestEntry?.request_history_id ||
+      requestEntry?.id ||
+      "",
+  ).trim();
+  const requestDateKey = toDateOnlyIso(
+    requestEntry?.request_date || requestEntry?.requested_date,
+  );
+  const requestInspectorId = String(
+    requestEntry?.inspector?._id ||
+      requestEntry?.inspector ||
+      requestEntry?.inspector_id ||
+      "",
+  ).trim();
+
+  if (requestHistoryId) {
+    const exactMatches = records.filter(
+      (record) => String(record?.request_history_id || "").trim() === requestHistoryId,
+    );
+    if (exactMatches.length > 0) return exactMatches;
+  }
+
+  if (!requestDateKey || !requestInspectorId) return [];
+  const legacy = records.filter((record) => !record?.request_history_id &&
+    toDateOnlyIso(record?.requested_date || record?.inspection_date || record?.createdAt) === requestDateKey &&
+    String(record?.inspector?._id || record?.inspector || "").trim() === requestInspectorId);
+  return legacy.length === 1 ? legacy : [];
+};
+
 const hasOpenQcRequest = ({
   qcRecord = null,
   remainingInspectionQuantity = 0,
 } = {}) => {
   if (!qcRecord || remainingInspectionQuantity <= 0) return false;
 
-  const latestInspectionOpen = isOpenInspectionRecord(
-    resolveLatestInspectionRecord(qcRecord?.inspection_record),
-  );
+  const latestRequest = resolveLatestRequestEntry(qcRecord.request_history);
+  const inspections = latestRequest?._id
+    ? getInspectionRecordsForRequestEntry(qcRecord.inspection_record, latestRequest)
+    : qcRecord.inspection_record;
+  const latestInspectionOpen = isOpenInspectionRecord(resolveLatestInspectionRecord(inspections));
   if (latestInspectionOpen !== null) return latestInspectionOpen;
 
-  const requestHistory = Array.isArray(qcRecord?.request_history)
-    ? qcRecord.request_history
-    : [];
-
-  if (requestHistory.length > 0) {
-    const latestRequest = resolveLatestRequestEntry(requestHistory);
+  if (latestRequest) {
     return (
       normalizeRequestHistoryStatus(latestRequest?.status) === "open" &&
       toNonNegativeNumber(latestRequest?.quantity_requested, 0) > 0
@@ -234,7 +251,7 @@ const deriveOrderProgress = ({
     status = "Under Inspection";
   } else if (
     resolvedOrderQuantity > 0 &&
-    passedQuantity >= resolvedOrderQuantity &&
+    (!resolvedQcRecord || passedQuantity >= resolvedOrderQuantity) &&
     resolvedShippedQuantity > 0
   ) {
     status = "Partial Shipped";
@@ -317,6 +334,7 @@ module.exports = {
   deriveGroupedOrderStatus,
   deriveOrderProgress,
   deriveOrderStatus,
+  getInspectionRecordsForRequestEntry,
   getShipmentQuantityTotal,
   getShippableQuantity,
   hasOpenQcRequest,

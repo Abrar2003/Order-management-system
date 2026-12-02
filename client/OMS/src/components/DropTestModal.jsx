@@ -22,6 +22,7 @@ const getHeights = (weight) => {
 };
 
 const DropTestModal = ({ template, defaultWeight, endpoint, requestKey, onClose, onSubmit }) => {
+  const openedRequestKey = useRef(requestKey);
   const [weight, setWeight] = useState(defaultWeight ? String(defaultWeight) : "");
   const [confirmed, setConfirmed] = useState([]);
   const [result, setResult] = useState("");
@@ -49,7 +50,7 @@ const DropTestModal = ({ template, defaultWeight, endpoint, requestKey, onClose,
     }
     setError("");
     setSaving(true);
-    const scope = { request_key: requestKey, test_version: template.version };
+    const scope = { request_key: openedRequestKey.current, test_version: template.version };
     try {
       const videoIds = [];
       for (const [index, file] of videos.entries()) {
@@ -65,7 +66,7 @@ const DropTestModal = ({ template, defaultWeight, endpoint, requestKey, onClose,
       runId.current ||= Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const body = new FormData();
       body.append("run_id", runId.current);
-      body.append("request_key", requestKey);
+      body.append("request_key", openedRequestKey.current);
       body.append("test_version", template.version);
       body.append("gross_packed_weight_kg", weight);
       body.append("confirmed_stages", JSON.stringify(confirmed));

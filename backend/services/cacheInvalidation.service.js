@@ -1,4 +1,4 @@
-const { deleteCacheByPattern } = require("./cache.service");
+const { advanceCacheGeneration, deleteCacheByPattern, isVersionedCachePrefix } = require("./cache.service");
 
 const CACHE_PREFIXES = Object.freeze({
   orders: "orders:*",
@@ -21,7 +21,12 @@ const invalidatePatterns = async (patterns = []) => {
   if (normalizedPatterns.length === 0) return { deleted: 0, patterns: [] };
 
   const results = await Promise.allSettled(
-    normalizedPatterns.map((pattern) => deleteCacheByPattern(pattern)),
+    normalizedPatterns.map((pattern) => {
+      const prefix = pattern.slice(0, -2);
+      return pattern === `${prefix}:*` && isVersionedCachePrefix(prefix)
+        ? advanceCacheGeneration(prefix)
+        : deleteCacheByPattern(pattern);
+    }),
   );
 
   return {

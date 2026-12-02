@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  getCurrentQcRequest,
   getQcUserUpdateRequestAvailability,
   isCurrentRequestInspectionRecordWithActivity,
   resolveLatestInspectionRecordForRequestEntry,
@@ -125,4 +126,25 @@ test("same-date inspection records resolve by request history id", () => {
   );
 
   assert.equal(resolved?._id, "inspection-2");
+});
+
+test("QC permissions use the server's current assignment when same-day requests are both open", () => {
+  const earlier = { ...request, _id: "earlier", inspector: "previous-inspector", createdAt: `${today}T09:00:00Z` };
+  const current = { ...request, createdAt: `${today}T09:02:00Z` };
+  const qc = { latest_request_history_id: current._id, request_history: [current, earlier] };
+
+  assert.equal(getCurrentQcRequest(qc), current);
+  assert.equal(getCurrentQcRequest({ request_history: [earlier, current] }), current);
+  assert.equal(getQcUserUpdateRequestAvailability(qc, { currentUserId: "qc-user" }).isAvailable, true);
+  assert.equal(getQcUserUpdateRequestAvailability(qc, { currentUserId: "previous-inspector" }).isAvailable, false);
+});
+
+test("only a uniquely matching unlinked legacy inspection can substitute for a missing request link", () => {
+  const other = { _id: "other-inspection", request_history_id: "other-request", requested_date: today, inspector: "qc-user" };
+  const legacy = { _id: "legacy-inspection", requested_date: today, inspector: "qc-user" };
+  const differentInspector = { ...legacy, _id: "different-inspector", inspector: "other" };
+
+  assert.equal(resolveLatestInspectionRecordForRequestEntry([other, differentInspector], request), null);
+  assert.equal(resolveLatestInspectionRecordForRequestEntry([other, differentInspector, legacy], request), legacy);
+  assert.equal(resolveLatestInspectionRecordForRequestEntry([legacy, { ...legacy, _id: "ambiguous" }], request), null);
 });

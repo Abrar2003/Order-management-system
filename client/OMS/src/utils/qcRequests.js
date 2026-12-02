@@ -15,57 +15,26 @@ const normalizeRequestHistoryStatus = (value) => {
   return normalized;
 };
 
-const getRequestHistoryStatusPriority = (value) => {
-  const normalized = normalizeRequestHistoryStatus(value);
-  if (normalized === "open") return 4;
-  if (normalized === "inspected") return 3;
-  if (normalized === "rejected") return 2;
-  if (normalized === "shifted for later") return 1;
-  if (normalized === "transfered") return 1;
-  return 0;
-};
-
 const toSortableTimestamp = (value) => {
-  const isoDate = toISODateString(value);
-  if (isoDate) {
-    const parsedFromIso = new Date(`${isoDate}T00:00:00Z`);
-    return Number.isNaN(parsedFromIso.getTime())
-      ? 0
-      : parsedFromIso.getTime();
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+export const resolveLatestRequestEntry = (requestHistory = [], latestRequestId = null) => {
+  const entries = Array.isArray(requestHistory) ? requestHistory : [];
+  if (latestRequestId) {
+    return entries.find((entry) => String(entry?._id) === String(latestRequestId)) || null;
   }
-
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? 0 : parsed.getTime();
+  return entries.reduce((latest, entry) => {
+    const time = (request) =>
+      toSortableTimestamp(request?.createdAt || request?.created_at) ||
+      toSortableTimestamp(request?.request_date || request?.requested_date);
+    return !latest || time(entry) >= time(latest) ? entry : latest;
+  }, null);
 };
 
-export const resolveLatestRequestEntry = (requestHistory = []) => {
-  const normalizedHistory = Array.isArray(requestHistory) ? requestHistory : [];
-  let latestEntry = null;
-  let latestTimestamp = -1;
-  let latestStatusPriority = -1;
-
-  normalizedHistory.forEach((entry, index) => {
-    const entryTimestamp = Math.max(
-      toSortableTimestamp(entry?.request_date || entry?.requested_date),
-      toSortableTimestamp(entry?.updatedAt || entry?.updated_at),
-      toSortableTimestamp(entry?.createdAt || entry?.created_at),
-      index,
-    );
-    const entryStatusPriority = getRequestHistoryStatusPriority(entry?.status);
-
-    if (
-      entryTimestamp > latestTimestamp ||
-      (entryTimestamp === latestTimestamp &&
-        entryStatusPriority > latestStatusPriority)
-    ) {
-      latestEntry = entry;
-      latestTimestamp = entryTimestamp;
-      latestStatusPriority = entryStatusPriority;
-    }
-  });
-
-  return latestEntry;
-};
+export const getCurrentQcRequest = (qc) =>
+  resolveLatestRequestEntry(qc?.request_history, qc?.latest_request_history_id);
 
 const resolveLatestRequestEntryForInspector = (
   requestHistory = [],
@@ -211,142 +180,31 @@ const isWithinPastDaysInclusive = (value, daysBack = 0) => {
 export const resolveLatestInspectionRecordForRequestEntry = (
   inspectionRecords = [],
   requestEntry = null,
-) => {
-  if (!requestEntry) return null;
-
-  const requestHistoryId = String(
-    requestEntry?._id ||
-      requestEntry?.request_history_id ||
-      requestEntry?.id ||
-      "",
-  ).trim();
-  const requestDateKey = toISODateString(
-    requestEntry?.request_date || requestEntry?.requested_date,
+) => getInspectionRecordsForRequestEntry(inspectionRecords, requestEntry).reduce((latest, record) => {
+  const timestamp = (entry) => Math.max(
+    toSortableTimestamp(entry?.inspection_date),
+    toSortableTimestamp(entry?.requested_date),
+    toSortableTimestamp(entry?.createdAt),
   );
-  const requestInspectorId = String(
-    requestEntry?.inspector?._id ||
-      requestEntry?.inspector ||
-      requestEntry?.inspector_id ||
-      "",
-  ).trim();
-  const canUseDateFallbackRecord = (record = {}) => {
-    const linkedRequestHistoryId = String(record?.request_history_id || "").trim();
-    if (!requestHistoryId || !linkedRequestHistoryId) return true;
-    if (linkedRequestHistoryId === requestHistoryId) return true;
-    if (isInspectionStatusMatching(record?.status, "transfered")) return false;
-    return Number(record?.checked || 0) <= 0;
-  };
+  return !latest || timestamp(record) >= timestamp(latest) ? record : latest;
+}, null);
 
-  const findLatestMatchingRecord = (matcher) => {
-    let latestRecord = null;
-    let latestTimestamp = 0;
-
-    for (const record of Array.isArray(inspectionRecords) ? inspectionRecords : []) {
-      if (!matcher(record)) continue;
-
-      const recordTimestamp = Math.max(
-        toSortableTimestamp(record?.inspection_date),
-        toSortableTimestamp(record?.requested_date),
-        toSortableTimestamp(record?.createdAt),
-      );
-      if (!latestRecord || recordTimestamp >= latestTimestamp) {
-        latestRecord = record;
-        latestTimestamp = recordTimestamp;
-      }
-    }
-
-    return latestRecord;
-  };
-
-  if (requestHistoryId) {
-    const exactMatch = findLatestMatchingRecord(
-      (record) => String(record?.request_history_id || "").trim() === requestHistoryId,
-    );
-    if (exactMatch) {
-      return exactMatch;
-    }
-  }
-
-  if (!requestDateKey) return null;
-
-  return (
-    findLatestMatchingRecord((record) => {
-      if (!canUseDateFallbackRecord(record)) return false;
-
-      const recordRequestedDate = toISODateString(
-        record?.requested_date || record?.inspection_date || record?.createdAt,
-      );
-      if (recordRequestedDate !== requestDateKey) return false;
-
-      if (!requestInspectorId) return true;
-
-      const recordInspectorId = String(
-        record?.inspector?._id || record?.inspector || "",
-      ).trim();
-      return !recordInspectorId || recordInspectorId === requestInspectorId;
-    }) ||
-    findLatestMatchingRecord((record) => {
-      if (!canUseDateFallbackRecord(record)) return false;
-
-      const recordRequestedDate = toISODateString(
-        record?.requested_date || record?.inspection_date || record?.createdAt,
-      );
-      return recordRequestedDate === requestDateKey;
-    }) ||
-    null
-  );
-};
-
-const getInspectionRecordsForRequestEntry = (
-  inspectionRecords = [],
-  requestEntry = null,
-) => {
+const getInspectionRecordsForRequestEntry = (inspectionRecords, requestEntry) => {
   if (!requestEntry) return [];
-
   const records = Array.isArray(inspectionRecords) ? inspectionRecords : [];
-  const requestHistoryId = String(
-    requestEntry?._id ||
-      requestEntry?.request_history_id ||
-      requestEntry?.id ||
-      "",
-  ).trim();
-  const requestDateKey = toISODateString(
-    requestEntry?.request_date || requestEntry?.requested_date,
-  );
-  const requestInspectorId = String(
-    requestEntry?.inspector?._id ||
-      requestEntry?.inspector ||
-      requestEntry?.inspector_id ||
-      "",
-  ).trim();
-
-  if (requestHistoryId) {
-    const exactMatches = records.filter(
-      (record) => String(record?.request_history_id || "").trim() === requestHistoryId,
-    );
-    if (exactMatches.length > 0) return exactMatches;
+  const requestId = String(requestEntry._id || requestEntry.request_history_id || requestEntry.id || "").trim();
+  if (requestId) {
+    const exact = records.filter((record) => String(record?.request_history_id || "").trim() === requestId);
+    if (exact.length) return exact;
   }
 
-  if (!requestDateKey) return [];
-
-  return records.filter((record) => {
-    const linkedRequestHistoryId = String(record?.request_history_id || "").trim();
-    if (requestHistoryId && linkedRequestHistoryId && linkedRequestHistoryId !== requestHistoryId) {
-      return false;
-    }
-
-    const recordRequestedDate = toISODateString(
-      record?.requested_date || record?.inspection_date || record?.createdAt,
-    );
-    if (recordRequestedDate !== requestDateKey) return false;
-
-    if (!requestInspectorId) return true;
-
-    const recordInspectorId = String(
-      record?.inspector?._id || record?.inspector || "",
-    ).trim();
-    return !recordInspectorId || recordInspectorId === requestInspectorId;
-  });
+  const date = toISODateString(requestEntry.request_date || requestEntry.requested_date);
+  const inspector = String(requestEntry.inspector?._id || requestEntry.inspector || requestEntry.inspector_id || "").trim();
+  if (!date || !inspector) return [];
+  const legacy = records.filter((record) => !record?.request_history_id &&
+    toISODateString(record?.requested_date || record?.inspection_date || record?.createdAt) === date &&
+    String(record?.inspector?._id || record?.inspector || "").trim() === inspector);
+  return legacy.length === 1 ? legacy : [];
 };
 
 export const getQcUserUpdateRequestAvailability = (
@@ -357,7 +215,7 @@ export const getQcUserUpdateRequestAvailability = (
     role: "qc",
     userId: currentUserId,
   });
-  const latestRequestEntry = resolveLatestRequestEntry(qc?.request_history);
+  const latestRequestEntry = getCurrentQcRequest(qc);
 
   if (!latestRequestEntry) {
     return {
@@ -520,7 +378,7 @@ export const canTransferLatestRequestToday = (
   qc = {},
   todayIso = getTodayISODate(),
 ) => {
-  const latestRequestEntry = resolveLatestRequestEntry(qc?.request_history);
+  const latestRequestEntry = getCurrentQcRequest(qc);
   if (!latestRequestEntry) return false;
 
   if (!isPendingRequestHistoryStatus(latestRequestEntry?.status)) {

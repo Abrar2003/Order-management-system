@@ -1,6 +1,8 @@
 const {
   SHORT_CACHE_TTL,
   buildCacheKey,
+  getCacheGeneration,
+  isVersionedCachePrefix,
   getCache,
   setCache,
 } = require("../services/cache.service");
@@ -10,7 +12,10 @@ const cacheRoute = (prefix, ttlSeconds = SHORT_CACHE_TTL) => async (req, res, ne
   // QC vendor access must be rechecked after completion or reassignment.
   if (["items", "qc"].includes(prefix) && String(req.user?.role).trim().toLowerCase() === "qc") return next();
 
-  const cacheKey = buildCacheKey(prefix, req);
+  const baseKey = buildCacheKey(prefix, req);
+  const generation = isVersionedCachePrefix(prefix) ? await getCacheGeneration(prefix) : "";
+  if (generation === null) return next();
+  const cacheKey = generation === "" ? baseKey : `${baseKey}:v${generation}`;
   const cachedBody = await getCache(cacheKey);
   if (cachedBody !== null) {
     res.setHeader("X-OMS-Cache", "HIT");
@@ -35,14 +40,23 @@ const cacheRoute = (prefix, ttlSeconds = SHORT_CACHE_TTL) => async (req, res, ne
   return next();
 };
 
-const invalidateCacheOnSuccess = (invalidateFn) => (req, res, next) => {
+const invalidateCacheOnSuccess = (invalidateFn, { beforeResponse = false } = {}) => (req, res, next) => {
+  const invalidate = () => Promise.resolve().then(() => invalidateFn(req)).catch((error) => {
+    console.warn("[cache] invalidation failed", {
+      message: error?.message || String(error),
+    });
+  });
+  if (beforeResponse) {
+    const originalJson = res.json.bind(res);
+    res.json = (body) => res.statusCode >= 200 && res.statusCode < 400
+      ? invalidate().then(() => originalJson(body))
+      : originalJson(body);
+    return next();
+  }
+
   res.on("finish", () => {
     if (res.statusCode < 200 || res.statusCode >= 400) return;
-    Promise.resolve(invalidateFn(req)).catch((error) => {
-      console.warn("[cache] invalidation failed", {
-        message: error?.message || String(error),
-      });
-    });
+    invalidate();
   });
 
   next();

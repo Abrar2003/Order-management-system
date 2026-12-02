@@ -54,7 +54,7 @@ import {
   getQcUserUpdateRequestAvailability,
   hasInspectionRecordActivity,
   isPendingRequestHistoryStatus,
-  resolveLatestRequestEntry,
+  getCurrentQcRequest,
   resolveLatestInspectionRecordForRequestEntry,
 } from "../utils/qcRequests";
 import { isLabelExemptUser } from "../utils/qcUpdateAccess";
@@ -566,7 +566,9 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   const { id: routeId } = useParams();
   const galleryOnly = Boolean(galleryQcId);
   const id = galleryQcId || routeId;
-  const [qc, setQc] = useState(null);
+  const activeQcId = useRef(id);
+  const [loadedQc, setQc] = useState(null);
+  const qc = String(loadedQc?._id) === String(id) ? loadedQc : null;
   const [claimWarningOpen, setClaimWarningOpen] = useState(false);
   const [claimWarningIsAutomatic, setClaimWarningIsAutomatic] = useState(false);
   const [claimWarningSeconds, setClaimWarningSeconds] = useState(
@@ -708,6 +710,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       : qcImageUploadRemainingSlots;
   const relatedFileInputRef = useRef(null);
   const firstInspectionAlertedRequestRef = useRef("");
+  const qcDetailsRequestRef = useRef(null);
+  const qcTestsRequestRef = useRef(null);
   const relatedFileUploadInFlightRef = useRef(false);
   const relatedFileUploadBatchKeyRef = useRef("");
   const reminderPopupShownForQcRef = useRef("");
@@ -753,7 +757,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     isAdmin ||
     normalizedRole === "qc";
   const latestRequestEntry = useMemo(
-    () => resolveLatestRequestEntry(qc?.request_history),
+    () => getCurrentQcRequest(qc),
     [qc],
   );
   const itemReminders = useMemo(
@@ -831,14 +835,15 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     Boolean(alignedInspectorId) &&
     alignedInspectorId === currentUserId
   );
-  const canUpdateQc =
+  const canUpdateQc = qc?.current_request_actions?.can_update ?? (
     !isVendorReadOnly &&
     canUpdateQcByRole &&
     pendingAlignmentInfo.hasRequest &&
     isQcAlignedRecord &&
-    (!isQcUser || qcUserRequestAvailability.isAvailable);
-  const canRunQcTests = !isVendorReadOnly && isQcUser && isQcAlignedRecord;
-  const qcUpdateDisabledReason = !canUpdateQc
+    (!isQcUser || qcUserRequestAvailability.isAvailable)
+  );
+  const canRunQcTests = qc?.current_request_actions?.can_run_tests ?? (!isVendorReadOnly && isQcUser && isQcAlignedRecord);
+  const qcUpdateDisabledReason = qc?.current_request_actions?.update_disabled_reason ?? (!canUpdateQc
     ? !pendingAlignmentInfo.hasRequest
       ? "QC is not requested yet. Align QC request before updating."
       : isQcUser && !qcUserRequestAvailability.isAvailable
@@ -846,7 +851,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       : !isQcAlignedRecord
       ? "Only the inspector assigned to this QC request can update it."
       : "Only admin, manager, or aligned QC can update this record."
-    : "";
+    : "");
   const latestRequestInspection = useMemo(
     () =>
       resolveLatestInspectionRecordForRequestEntry(
@@ -1802,68 +1807,21 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       ? qc.inspection_record
       : [];
 
-    const requestSnapshotsAsc = [...requestHistory]
-      .map((request) => {
-        const requestTime = Math.max(
-          toTimestamp(request?.request_date),
-          toTimestamp(request?.createdAt),
-        );
-        return {
-          ...request,
-          __requestTime: requestTime,
-        };
-      })
-      .sort((a, b) => a.__requestTime - b.__requestTime);
-    const requestById = new Map(
-      requestSnapshotsAsc.map((request) => [
-        String(request?._id || "").trim(),
-        request,
-      ]),
-    );
-
-    const resolveRequestForInspection = (record = {}) => {
-      const linkedRequestId = String(record?.request_history_id || "").trim();
-      if (linkedRequestId && requestById.has(linkedRequestId)) {
-        return requestById.get(linkedRequestId);
+    const requestById = new Map(requestHistory.map((request) => [String(request._id), request]));
+    const matchedRequestIds = new Set();
+    const resolveRequestForInspection = (record) => {
+      if (record?.request_history_id) {
+        return requestById.get(String(record.request_history_id)) || null;
       }
-      if (requestSnapshotsAsc.length === 0) return null;
-      const inspectionTime = Math.max(
-        toTimestamp(record?.inspection_date),
-        toTimestamp(record?.createdAt),
+      const matches = requestHistory.filter((request) =>
+        resolveLatestInspectionRecordForRequestEntry(inspectionHistory, request) === record,
       );
-
-      if (!inspectionTime) {
-        return requestSnapshotsAsc[requestSnapshotsAsc.length - 1];
-      }
-
-      let matched = null;
-      for (const request of requestSnapshotsAsc) {
-        if (request.__requestTime <= inspectionTime) {
-          matched = request;
-        }
-      }
-
-      return matched || requestSnapshotsAsc[0];
+      return matches.length === 1 ? matches[0] : null;
     };
-
-    // const requestRows = requestSnapshotsAsc.map((request, index) => ({
-    //   key: `request-${request?._id || index}`,
-    //   rowType: "Request",
-    //   sortTime: request.__requestTime || 0,
-    //   requestDate: request?.request_date || "",
-    //   inspectionDate: "",
-    //   inspectorName: request?.inspector?.name || "N/A",
-    //   requestedQty: request?.quantity_requested ?? 0,
-    //   offeredQty: "-",
-    //   inspectedQty: "-",
-    //   passedQty: "-",
-    //   cbmTotal: "-",
-    //   pendingAfter: "-",
-    //   remarks: request?.remarks || "QC aligned",
-    // }));
 
     const inspectionRows = inspectionHistory.map((record, index) => {
       const linkedRequest = resolveRequestForInspection(record);
+      if (linkedRequest) matchedRequestIds.add(String(linkedRequest._id));
       const inspectionCbm = resolveInspectionRecordCbm(record, qc);
       const cbmValue = formatPositiveCbm(inspectionCbm, "Not Set");
 
@@ -1872,12 +1830,13 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
         recordId: record?._id || null,
         inspectionRecord: record,
         rowType: "Inspection",
+        isCurrentRequest: Boolean(linkedRequest?._id) && String(linkedRequest._id) === String(latestRequestEntry?._id),
         sortTime:
           toTimestamp(record?.inspection_date) ||
           toTimestamp(record?.createdAt),
         requestDate: record?.requested_date || linkedRequest?.request_date || "",
         inspectionDate: record?.inspection_date || record?.createdAt || "",
-        inspectorName: record?.inspector?.name || "N/A",
+        inspectorName: record?.inspector?.name || linkedRequest?.inspector?.name || "N/A",
         requestedQty:record?.vendor_requested ??
           linkedRequest?.quantity_requested ??  0,
         offeredQty: record?.vendor_offered ?? 0,
@@ -1893,10 +1852,33 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       };
     });
 
-    return [ ...inspectionRows].sort(
+    const unmatchedRequests = isAdmin ? requestHistory
+      .filter((request) => !matchedRequestIds.has(String(request._id)))
+      .map((request) => ({
+        key: `request-${request._id}`,
+        rowType: "Request",
+        isCurrentRequest: String(request._id) === String(latestRequestEntry?._id),
+        sortTime: toTimestamp(request.request_date) || toTimestamp(request.createdAt),
+        requestDate: request.request_date,
+        inspectorName: request.inspector?.name || "N/A",
+        requestedQty: request.quantity_requested ?? 0,
+        offeredQty: "—",
+        inspectedQty: "—",
+        passedQty: "—",
+        rejectedQty: "—",
+        aqlPassedQty: "—",
+        cbmTotal: "—",
+        pendingAfter: "—",
+        requestType: request.request_type || "FULL",
+        status: request.status,
+        remarks: "Inspection record missing",
+      })) : [];
+
+    return [...inspectionRows, ...unmatchedRequests].sort(
       (a, b) => (b.sortTime || 0) - (a.sortTime || 0),
     );
-  }, [qc?.request_history, qc?.inspection_record, qc?.request_type]);
+  }, [isAdmin, latestRequestEntry?._id, qc?.request_history, qc?.inspection_record, qc?.request_type]);
+
 
   const showAqlPassed = requestInspectionTimeline.some((row) => row.requestType === "AQL");
 
@@ -1977,29 +1959,38 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   );
 
   const fetchQcDetails = useCallback(async () => {
+    if (activeQcId.current !== id) return;
+    qcDetailsRequestRef.current?.abort();
+    const request = new AbortController();
+    qcDetailsRequestRef.current = request;
     try {
-      const res = await api.get(`/qc/${encodeURIComponent(id)}`, {
-      });
-      setQc(res.data.data);
+      const res = await api.get(`/qc/${encodeURIComponent(id)}`, { signal: request.signal });
+      if (!request.signal.aborted) setQc(res.data.data);
     } catch (err) {
+      if (request.signal.aborted) return;
       console.error(err);
       if ([403, 404].includes(err?.response?.status)) setQc(null);
       if (!galleryOnly) alert("Failed to load QC details");
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [galleryOnly, id]);
 
   const fetchQcTests = useCallback(async () => {
+    if (activeQcId.current !== id) return;
+    qcTestsRequestRef.current?.abort();
+    const request = new AbortController();
+    qcTestsRequestRef.current = request;
     try {
       setLoadingTests(true);
-      const response = await api.get(`/tests/qc/${id}`);
-      setQcTests(response.data?.data || null);
+      const response = await api.get(`/tests/qc/${id}`, { signal: request.signal });
+      if (!request.signal.aborted) setQcTests(response.data?.data || null);
     } catch (error) {
+      if (request.signal.aborted) return;
       console.error(error);
       setQcTests(null);
     } finally {
-      setLoadingTests(false);
+      if (!request.signal.aborted) setLoadingTests(false);
     }
   }, [id]);
 
@@ -2464,7 +2455,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
 
   const handleDeleteInspectionRecord = useCallback(
     async (recordId) => {
-      if (!canDeleteInspectionRecords || !recordId) return;
+      if (!canDeleteInspectionRecords || !recordId || deletingInspectionId) return;
 
       const confirmed = window.confirm(
         "Are you sure you want to delete this inspection record?",
@@ -2473,17 +2464,32 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
 
       try {
         setDeletingInspectionId(String(recordId));
-        const response = await api.delete(`/qc/${id}/inspection-record/${recordId}`, {
-        });
-        if (response?.data?.qc_deleted) {
-          alert(
-            response?.data?.message
-            || "Last inspection record deleted. QC record removed and order moved to Pending.",
-          );
+        const { data: deletion } = await api.delete(`/qc/${id}/inspection-record/${recordId}`);
+        if (activeQcId.current !== id) return;
+        qcDetailsRequestRef.current?.abort();
+        qcTestsRequestRef.current?.abort();
+        if (deletion.qc_deleted) {
+          setQc(null);
           handleBackNavigation();
+          alert(deletion.message || "Last inspection record deleted.");
           return;
         }
-        await fetchQcDetails();
+
+        setQc((current) => {
+          if (String(current?._id) !== String(id)) return current;
+          return {
+            ...current,
+            inspection_record: current.inspection_record.filter((record) =>
+              String(record._id) !== (deletion.deleted_inspection_record_id || String(recordId)),
+            ),
+            request_history: current.request_history.filter((request) =>
+              String(request._id) !== deletion.deleted_request_history_id,
+            ),
+            latest_request_history_id: deletion.latest_request_history_id,
+            current_request_actions: null,
+          };
+        });
+        await Promise.all([fetchQcDetails(), fetchQcTests()]);
       } catch (err) {
         console.error(err);
         alert(
@@ -2494,7 +2500,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
         setDeletingInspectionId("");
       }
     },
-    [canDeleteInspectionRecords, fetchQcDetails, handleBackNavigation, id],
+    [canDeleteInspectionRecords, deletingInspectionId, fetchQcDetails, fetchQcTests, handleBackNavigation, id],
   );
 
   const handleApproveInspectionRecord = useCallback(async (recordId) => {
@@ -2780,11 +2786,18 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   }, [handleCloseQcImageGallery, handleMoveQcImageCarousel, showQcImageCarousel, showQcImageGallery]);
 
   useEffect(() => {
+    activeQcId.current = id;
+    setLoading(true);
     fetchQcDetails();
-  }, [fetchQcDetails]);
+    return () => {
+      activeQcId.current = null;
+      qcDetailsRequestRef.current?.abort();
+    };
+  }, [id, fetchQcDetails]);
 
   useEffect(() => {
     if (!galleryOnly) fetchQcTests();
+    return () => qcTestsRequestRef.current?.abort();
   }, [fetchQcTests, galleryOnly]);
 
   useEffect(() => {
@@ -3306,7 +3319,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
               <div className="qc-order-heading mb-3">
                 <div>
                   <h3 className="h6 mb-3">{`Order Information | ${qc.order.order_id} | ${qc.order.brand} | ${getOptionText(qc?.order?.vendor || qc?.order_meta?.vendor) || "N/A"} |  Request Date: ${formatDateDDMMYYYY(qc.request_date)}`}</h3>
-                  <h3 className="h6 mb-0">{`Status: ${derivedOrderStatus} | Inspector: ${qc?.inspector?.name}${qc.request_type === "AQL" ? " | AQL" : ""}`}</h3>
+                  <h3 className="h6 mb-0">{`Status: ${derivedOrderStatus} | Inspector: ${latestRequestEntry?.inspector?.name || qc?.inspector?.name || "Unassigned"}${qc.request_type === "AQL" ? " | AQL" : ""}`}</h3>
                 </div>
                 <div className="qc-order-status-tags">
                   <button
@@ -3734,7 +3747,10 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                         <tr key={row.key}>
                           <td data-label="Request Date">{formatDateDDMMYYYY(row.requestDate)}</td>
                           <td data-label="Inspection Date">{formatDateDDMMYYYY(row.inspectionDate)}</td>
-                          <td data-label="Inspector">{row.inspectorName}</td>
+                          <td data-label="Inspector">
+                            {row.inspectorName}
+                            {row.isCurrentRequest && <small className="text-muted d-block">Current request</small>}
+                          </td>
                           <td data-label="Requested">{row.requestedQty}</td>
                           <td data-label="Offered">{row.offeredQty}</td>
                           <td data-label="Inspected">{row.inspectedQty}</td>
@@ -3833,7 +3849,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                                             <button
                                               type="button"
                                               className="dropdown-item text-danger"
-                                              disabled={deletingInspectionId === String(row.recordId)}
+                                              disabled={Boolean(deletingInspectionId)}
                                               onClick={() => handleDeleteInspectionRecord(row.recordId)}
                                             >
                                               {deletingInspectionId === String(row.recordId)
@@ -4098,7 +4114,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                   className="btn btn-outline-primary"
                   onClick={() => setShowTestsModal(true)}
                   disabled={!canRunQcTests}
-                  title={!canRunQcTests ? "Only the assigned QC inspector can run tests." : ""}
+                  title={!canRunQcTests ? qc?.current_request_actions?.run_tests_disabled_reason || "Only the assigned QC inspector can run tests." : ""}
                 >
                   Test
                 </button>

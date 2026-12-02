@@ -25,7 +25,7 @@ const {
 const qcController = require("../controllers/qc.controller");
 const qcImageUploadIntentController = require("../controllers/qcImageUploadIntent.controller");
 const { renderHtmlPdf } = require("../controllers/pdf.controller");
-const invalidateQcOnSuccess = invalidateCacheOnSuccess(invalidateQcCaches);
+const invalidateQcOnSuccess = invalidateCacheOnSuccess(invalidateQcCaches, { beforeResponse: true });
 
 // Applies before auth so rejected QC changes are logged too.
 router.use(qcUpdateLog);
@@ -372,7 +372,10 @@ router.get(
     resourceId: (req) => req.params.id,
     metadata: () => ({ records: 1 }),
   }),
-  cacheRoute("qc", SHORT_CACHE_TTL),
+  (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  },
   qcController.getQCById
 );
 
