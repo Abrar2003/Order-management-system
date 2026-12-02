@@ -10,7 +10,11 @@ const Item = require("../models/item.model");
 const Sample = require("../models/sample.model");
 const { shipmentMilliCft } = require("../helpers/timberCft");
 const { eudrNeeded, applyShipmentWoodMetadata } = require("../helpers/shipmentEudr");
-const { appendItemUpdateHistory } = require("../helpers/itemUpdateHistory");
+const {
+  appendItemUpdateHistory,
+  getItemDescriptionCorrections,
+  ITEM_DESCRIPTION_HISTORY_FIELDS,
+} = require("../helpers/itemUpdateHistory");
 const UploadLog = require("../models/uploadLog.model");
 const {
   buildManualOrderRows,
@@ -18,6 +22,7 @@ const {
   getMissingManualOrderFields,
 } = require("../helpers/manualOrderValidation");
 const OrderEditLog = require("../models/orderEditLog.model");
+const { getOrderItemHistory, ORDER_ITEM_AUDIT_FIELDS } = require("../services/orderItemHistory.service");
 const mongoose = require("mongoose");
 const dateParser = require("../helpers/dateparsser");
 const {
@@ -2184,6 +2189,7 @@ const formatShipmentEntriesForUploadLog = (shipmentEntries = []) => {
 };
 
 const buildOrderEditLogSnapshot = (orderEntry = {}) => ({
+  order_row: orderEntry?._id,
   order_id: normalizeLooseString(orderEntry?.order_id),
   brand: normalizeLooseString(orderEntry?.brand),
   vendor: normalizeLooseString(orderEntry?.vendor),
@@ -2242,6 +2248,7 @@ const createOrderEditLog = async ({
   afterSnapshot = {},
   calendarSyncResults = [],
   extraRemarks = [],
+  itemHistoryOnly = false,
 } = {}) => {
   const orderId = normalizeLooseString(
     afterSnapshot?.order_id || beforeSnapshot?.order_id,
@@ -2255,7 +2262,11 @@ const createOrderEditLog = async ({
   const itemCode = normalizeLooseString(
     afterSnapshot?.item_code || beforeSnapshot?.item_code,
   );
-  const editDetails = buildOrderEditChanges(beforeSnapshot, afterSnapshot);
+  const changes = buildOrderEditChanges(beforeSnapshot, afterSnapshot);
+  const editDetails = itemHistoryOnly
+    ? changes.filter((entry) => ORDER_ITEM_AUDIT_FIELDS.includes(entry.field))
+    : changes;
+  if (itemHistoryOnly && editDetails.length === 0) return;
 
   const calendarFailures = (
     Array.isArray(calendarSyncResults) ? calendarSyncResults : []
@@ -2287,6 +2298,7 @@ const createOrderEditLog = async ({
       edited_by_name: String(
         reqUser?.name || reqUser?.username || reqUser?.email || "",
       ).trim(),
+      order_row: afterSnapshot?.order_row || beforeSnapshot?.order_row,
       order_id: orderId || "UNKNOWN",
       brand,
       vendor,
@@ -2639,6 +2651,7 @@ const applyRectifiedOrderRows = async ({
     );
     if (!orderDoc) continue;
 
+    const beforeSnapshot = buildOrderEditLogSnapshot(orderDoc);
     const oldGroup = {
       order_id: orderDoc.order_id,
       brand: orderDoc.brand,
@@ -2678,6 +2691,13 @@ const applyRectifiedOrderRows = async ({
     await applyTotalPoCbmToOrder(orderDoc);
     await orderDoc.save();
     updatedCount += 1;
+    await createOrderEditLog({
+      reqUser,
+      beforeSnapshot,
+      afterSnapshot: buildOrderEditLogSnapshot(orderDoc),
+      itemHistoryOnly: true,
+      extraRemarks: ["Order updated from Rectify."],
+    });
 
     try {
       await upsertItemFromOrder(orderDoc);
@@ -5599,8 +5619,16 @@ exports.createOrdersManually = async (req, res) => {
       const uploadIds = Array.isArray(reference_document_upload_ids)
         ? reference_document_upload_ids
         : [reference_document_upload_id].filter(Boolean);
-      await referenceDocuments.insertManualOrders(newOrders, uploadIds, req.user);
+      const insertedOrders = await referenceDocuments.insertManualOrders(newOrders, uploadIds, req.user);
       insertedCount = newOrders.length;
+      for (const order of insertedOrders) {
+        await createOrderEditLog({
+          reqUser: req.user,
+          afterSnapshot: buildOrderEditLogSnapshot(order),
+          itemHistoryOnly: true,
+          extraRemarks: ["Order created manually."],
+        });
+      }
 
       try {
         await upsertItemsFromOrders(newOrders);
@@ -6860,6 +6888,7 @@ exports.getOrderById = async (req, res) => {
               [
                 "code",
                 "cbm",
+                ITEM_DESCRIPTION_HISTORY_FIELDS,
                 "inspected_item_sizes",
                 "inspected_item_LBH",
                 "inspected_item_top_LBH",
@@ -6917,8 +6946,12 @@ exports.getOrderById = async (req, res) => {
           }),
         0,
       );
+      const storedDescription = orderRow?.item?.description;
       return {
         ...orderRow,
+        item_display_description: getItemDescriptionCorrections(itemDoc, storedDescription).length
+          ? itemDoc.description
+          : storedDescription,
         status: deriveOrderStatus({ orderEntry: orderRow }),
         cbm_summary: cbmSummary,
         pending_cbm: toRoundedCbmValue(
@@ -6930,6 +6963,28 @@ exports.getOrderById = async (req, res) => {
     res.status(200).json(enrichedOrders);
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+};
+
+exports.getOrderItemHistory = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isObjectIdOrHexString(id)) {
+      return res.status(400).json({ message: "Invalid order row" });
+    }
+
+    const order = await Order.findOne(applyDataAccessMatch({
+      ...ACTIVE_ORDER_MATCH,
+      _id: id,
+    }, req.user)).select("order_id item brand vendor createdAt").lean();
+    if (!order) {
+      return res.status(404).json({ message: "Order row not found" });
+    }
+
+    return res.status(200).json({ success: true, data: await getOrderItemHistory(order, req.user) });
+  } catch (error) {
+    console.error("Get Order Item History Error:", error);
+    return res.status(500).json({ message: "Failed to fetch order item history" });
   }
 };
 
@@ -11566,7 +11621,9 @@ exports.editOrder = async (req, res) => {
     }
 
     try {
-      await upsertItemFromOrder(order);
+      await upsertItemFromOrder(order, {
+        overwriteDescription: hasDescription && beforeEditSnapshot.description !== nextDescription,
+      });
     } catch (itemSyncError) {
       console.error("Item sync after order edit failed:", {
         orderId: order.order_id,

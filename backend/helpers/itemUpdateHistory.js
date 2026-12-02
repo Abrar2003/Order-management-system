@@ -187,8 +187,37 @@ const appendItemUpdateHistory = (
   return entry;
 };
 
+const ITEM_DESCRIPTION_HISTORY_FIELDS = [
+  "description",
+  "update_history.source",
+  "update_history.timestamp",
+  "update_history.actor.name",
+  "update_history.before.description",
+  "update_history.after.description",
+].join(" ");
+
+const getItemDescriptionCorrections = (item, storedDescription) => {
+  const original = normalizeText(storedDescription);
+  let description = normalizeText(item?.description);
+  if (description === original) return [];
+
+  const history = item?.update_history || [];
+  const corrections = [];
+  for (let index = history.length - 1; index >= 0; index--) {
+    const entry = history[index];
+    if (!Object.hasOwn(entry?.after || {}, "description")) continue;
+    if (entry.source !== "item_update" || normalizeText(entry.after.description) !== description) break;
+    corrections.push(entry);
+    description = normalizeText(entry.before?.description);
+    if (description === original) return corrections;
+  }
+  return [];
+};
+
 module.exports = {
   ITEM_UPDATE_HISTORY_LIMIT,
+  ITEM_DESCRIPTION_HISTORY_FIELDS,
   appendItemUpdateHistory,
   buildItemHistoryActor,
+  getItemDescriptionCorrections,
 };

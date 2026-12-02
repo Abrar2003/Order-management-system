@@ -204,13 +204,13 @@ const insertManualOrders = async (orders, uploadIds, user) => {
   for (const key of firstRowByGroup.keys()) {
     uploadsByGroup.set(key, await readyUpload(uploadsByGroup.get(key)));
   }
-  await inTransaction(async (session) => {
+    return inTransaction(async (session) => {
     const rows = [...rowsWithVendorRefs];
     for (const [key, index] of firstRowByGroup) {
       const batch = await consumeUpload(uploadsByGroup.get(key), user, session);
       rows[index] = { ...rows[index], [FIELD]: [batch] };
     }
-    await Order.insertMany(rows, { session, ordered: true, limit: 1 });
+    return Order.insertMany(rows, { session, ordered: true, limit: 1 });
   });
 };
 

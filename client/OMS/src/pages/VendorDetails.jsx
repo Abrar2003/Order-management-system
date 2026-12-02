@@ -6,6 +6,7 @@ import api from "../api/axios";
 import Navbar from "../components/Navbar";
 import { usePermissions } from "../auth/PermissionContext";
 import { getCountryOptions } from "../constants/countries";
+import { formatDateTimeIST } from "../utils/date";
 import {
   emptyVendorCode,
   formatVendorCodes,
@@ -526,6 +527,7 @@ const VendorDetails = () => {
                         <th>Contact Persons</th>
                         <th>Status</th>
                         <th>Address</th>
+                        <th>Created (IST)</th>
                         {canEditVendors && <th className="pe-4 text-end">Action</th>}
                       </tr>
                     </thead>
@@ -572,6 +574,10 @@ const VendorDetails = () => {
                             <span className="text-truncate d-block" title={vendor.address}>
                               {vendor.address || "N/A"}
                             </span>
+                          </td>
+                          <td>
+                            <div>{vendor.created_by?.name || "Unknown creator"}</div>
+                            <small className="text-muted">{formatDateTimeIST(vendor.created_at)}</small>
                           </td>
                           {canEditVendors && (
                             <td className="pe-4 text-end">

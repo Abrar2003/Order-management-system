@@ -22,6 +22,7 @@ const OrderEditLogSchema = new mongoose.Schema(
       default: null,
     },
     edited_by_name: { type: String, default: "", trim: true },
+    order_row: { type: mongoose.Schema.Types.ObjectId, ref: "orders" },
     order_id: { type: String, required: true, trim: true },
     brand: { type: String, default: "", trim: true },
     vendor: {
@@ -50,6 +51,10 @@ const OrderEditLogSchema = new mongoose.Schema(
 
 OrderEditLogSchema.index({ createdAt: -1 });
 OrderEditLogSchema.index({ order_id: 1, createdAt: -1 });
+OrderEditLogSchema.index(
+  { order_row: 1, createdAt: -1, _id: -1 },
+  { partialFilterExpression: { order_row: { $exists: true } } },
+);
 OrderEditLogSchema.index({ edited_by: 1, createdAt: -1 });
 OrderEditLogSchema.index({ brand: 1, "vendor.vendor_id": 1, createdAt: -1 });
 OrderEditLogSchema.index(

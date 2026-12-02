@@ -165,6 +165,7 @@ const serializeVendor = (vendor = {}, allowedBrandNames = null) => ({
   contact_person: normalizeContactPersons(vendor.contact_person),
   is_active: vendor.is_active !== false,
   created_at: vendor.created_at || vendor.createdAt || null,
+  created_by: vendor.created_by || null,
   updated_at: vendor.updated_at || vendor.updatedAt || null,
   deleted_at: vendor.deleted_at || null,
 });
@@ -449,6 +450,10 @@ const createVendor = async (req, res) => {
       vendor_code,
       contact_person,
       is_active,
+      created_by: {
+        user: req.user._id || req.user.id,
+        name: normalizeText(req.user.name) || normalizeText(req.user.username),
+      },
     });
 
     return res.status(201).json({

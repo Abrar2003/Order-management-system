@@ -8,7 +8,7 @@ const {
   buildBoxMeasurementCbmSummary,
   detectBoxPackagingMode,
 } = require("../helpers/boxMeasurement");
-const { appendItemUpdateHistory } = require("../helpers/itemUpdateHistory");
+const { appendItemUpdateHistory, getItemDescriptionCorrections } = require("../helpers/itemUpdateHistory");
 const { normalizeVendorText } = require("../helpers/vendorRef");
 
 const normalizeText = (value) => String(value ?? "").trim();
@@ -197,24 +197,21 @@ const applyDerivedItemFields = (item, { preferredBrand = "" } = {}) => {
   return changed;
 };
 
-const applyOrderSnapshot = (item, orderLike) => {
-  let changed = false;
+const applySnapshotDescription = (item, description, overwriteDescription = false) => {
+  if (!overwriteDescription && getItemDescriptionCorrections(item, description).length) return false;
+  if (item.name === description && item.description === description) return false;
+  item.name = description;
+  item.description = description;
+  return true;
+};
 
+const applyOrderSnapshot = (item, orderLike, overwriteDescription = false) => {
   const description = normalizeText(
     orderLike?.item?.description ?? orderLike?.description ?? "",
   );
   const brand = normalizeText(orderLike?.brand ?? "");
   const vendor = normalizeVendorText(orderLike?.vendor ?? "");
-
-  if (item.name !== description) {
-    item.name = description;
-    changed = true;
-  }
-
-  if (item.description !== description) {
-    item.description = description;
-    changed = true;
-  }
+  let changed = applySnapshotDescription(item, description, overwriteDescription);
 
   const currentVendors = Array.isArray(item.vendors) ? item.vendors : [];
   if (vendor && !currentVendors.includes(vendor)) {
@@ -236,21 +233,10 @@ const applyOrderSnapshot = (item, orderLike) => {
 };
 
 const applyQcSnapshot = (item, qcLike) => {
-  let changed = false;
-
   const description = normalizeText(qcLike?.item?.description ?? "");
   const brand = normalizeText(qcLike?.order_meta?.brand ?? qcLike?.brand ?? "");
   const vendor = normalizeVendorText(qcLike?.order_meta?.vendor ?? qcLike?.vendor ?? "");
-
-  if (description && item.name !== description) {
-    item.name = description;
-    changed = true;
-  }
-
-  if (description && item.description !== description) {
-    item.description = description;
-    changed = true;
-  }
+  let changed = Boolean(description) && applySnapshotDescription(item, description);
 
   const currentVendors = Array.isArray(item.vendors) ? item.vendors : [];
   if (vendor && !currentVendors.includes(vendor)) {
@@ -383,7 +369,7 @@ const upsertItemFromOrder = async (orderLike, historyContext = {}) => {
   const code = normalizeText(orderLike?.item?.item_code ?? orderLike?.item_code ?? "");
   return upsertItemByCode(
     code,
-    (item) => applyOrderSnapshot(item, orderLike),
+    (item) => applyOrderSnapshot(item, orderLike, historyContext.overwriteDescription),
     { ...historyContext, syncSource: "order" },
   );
 };

@@ -28,6 +28,7 @@ const {
   rectifyPdfOrders,
   getUploadLogs,
   getOrderEditLogs,
+  getOrderItemHistory,
   lookupPreviousOrder,
   getOrders,
   getPoStatusReport,
@@ -137,6 +138,14 @@ router.get(
   requirePermission("orders", "view"),
   cacheRoute("orders", MEDIUM_CACHE_TTL),
   getOrderEditLogs,
+);
+
+router.get(
+  "/:id/item-history",
+  authenticate,
+  requireNonViewer,
+  requirePermission("orders", "view"),
+  getOrderItemHistory,
 );
 
 // List orders (pagination + sorting)

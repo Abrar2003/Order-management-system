@@ -1138,6 +1138,7 @@ const createQcEditLog = async (options = {}) => {
 };
 
 const buildOrderAuditSnapshotForQc = (orderDoc = {}) => ({
+  order_row: orderDoc?._id,
   order_id: normalizeText(orderDoc?.order_id),
   brand: normalizeText(orderDoc?.brand),
   vendor: normalizeText(orderDoc?.vendor),
@@ -1231,6 +1232,7 @@ const buildOrderEditLogPayload = ({
     edited_by_name: normalizeText(
       reqUser?.name || reqUser?.username || reqUser?.email || "",
     ),
+    order_row: orderDoc?._id || afterSnapshot?.order_row || beforeSnapshot?.order_row,
     order_id: afterSnapshot?.order_id || beforeSnapshot?.order_id || "UNKNOWN",
     brand: afterSnapshot?.brand || beforeSnapshot?.brand || "",
     vendor: afterSnapshot?.vendor || beforeSnapshot?.vendor || "",

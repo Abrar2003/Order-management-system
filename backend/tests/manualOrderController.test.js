@@ -32,6 +32,9 @@ const asQuery = (value) => ({
   select() {
     return this;
   },
+  sort() {
+    return this;
+  },
   lean: async () => value,
   then(resolve, reject) {
     return Promise.resolve(value).then(resolve, reject);
@@ -134,10 +137,11 @@ const stubManualOrderWrites = (t, { associatedBrand = "Giga" } = {}) => {
   ]));
   t.mock.method(Order, "aggregate", async () => []);
   t.mock.method(Order, "find", () => asQuery([]));
+  t.mock.method(OrderEditLog, "create", async (log) => log);
   t.mock.method(referenceDocuments, "insertManualOrders", async (orders, uploadIds) => {
     assert.deepEqual(uploadIds, ["64d000000000000000000001"]);
-    inserted.push(...orders);
-    return orders;
+    inserted.push(...orders.map((order) => ({ ...order, _id: "64e000000000000000000001" })));
+    return inserted;
   });
   t.mock.method(Item, "findOne", async () => null);
   t.mock.method(Item.prototype, "save", async function save() {
@@ -249,6 +253,41 @@ test("skips duplicate item codes within the grouped PO", async (t) => {
   assert.equal(inserted.length, 1);
   assert.equal(res.jsonVal.duplicate_count, 1);
   assert.equal(res.jsonVal.duplicate_entries[0].reason, "duplicate_in_payload");
+  const [log] = OrderEditLog.create.mock.calls[0].arguments;
+  assert.equal(log.order_row, inserted[0]._id);
+  assert.deepEqual(log.changes.filter(({ field }) => ["Item Code", "Description"].includes(field)), [
+    { field: "Item Code", before: "Not Set", after: "ITEM-1" },
+    { field: "Description", before: "Not Set", after: "Chair" },
+  ]);
+});
+
+test("Rectify records a saved description change without duplicating it on retry", async (t) => {
+  stubManualOrderWrites(t);
+  const order = {
+    _id: "64e000000000000000000001",
+    ...validBody().po,
+    item: { item_code: "ITEM-1", description: "Chair" },
+    quantity: 2,
+    status: "Pending",
+    save: async () => order,
+  };
+  Order.find.mock.mockImplementation(() => asQuery([order]));
+  t.mock.method(Order, "findOne", () => asQuery(order));
+  const request = requestFor({
+    selected_rows: [{ ...validBody().po, item_code: "ITEM-1", description: "Dining chair", quantity: 2 }],
+  });
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = makeResponse();
+    await orderController.rectifyPdfOrders(request, res);
+    assert.equal(res.statusVal, 200);
+  }
+
+  assert.equal(order.item.description, "Dining chair");
+  assert.equal(OrderEditLog.create.mock.callCount(), 1);
+  const [log] = OrderEditLog.create.mock.calls[0].arguments;
+  assert.equal(log.order_row, order._id);
+  assert.deepEqual(log.changes, [{ field: "Description", before: "Chair", after: "Dining chair" }]);
 });
 
 test("rejects a vendor that is not associated with the selected brand", async (t) => {

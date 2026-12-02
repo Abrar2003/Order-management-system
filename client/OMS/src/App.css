@@ -7044,9 +7044,27 @@ button.items-action-btn-success:hover,
   outline: none;
 }
 
-.om-order-quantity-history-label {
+.orders-item-code-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.om-order-quantity-history-label,
+.orders-item-history-trigger {
   text-decoration: underline dotted;
   text-underline-offset: 0.15rem;
+}
+
+span.orders-item-history-trigger {
+  cursor: help;
+}
+
+.orders-item-history-content {
+  overflow-wrap: anywhere;
+}
+
+.orders-item-history-content .tooltip-row > span {
+  min-width: 0;
 }
 
 .om-order-quantity-history-panel {

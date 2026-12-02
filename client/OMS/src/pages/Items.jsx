@@ -1084,8 +1084,21 @@ const Items = () => {
         </div>
 
         {workloadLabel && (
-          <div className="alert alert-light border mb-3 py-2">
-            Showing <strong>{workloadLabel}</strong> items: <strong>{workloadStatus}</strong>.
+          <div className="alert alert-light border mb-3 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span>Showing <strong>{workloadLabel}</strong> items: <strong>{workloadStatus}</strong>.</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete("workload_task");
+                next.delete("workload_status");
+                next.delete("page");
+                setSearchParams(next, { replace: true });
+              }}
+            >
+              Remove workload filter
+            </button>
           </div>
         )}
 

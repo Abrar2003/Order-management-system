@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import axios from "../api/axios";
 import Navbar from "../components/Navbar";
 import { getUserFromToken } from "../auth/auth.utils";
-import { isViewOnlyUser } from "../auth/permissions";
+import { isViewerRole, isViewOnlyUser } from "../auth/permissions";
 import { usePermissions } from "../auth/PermissionContext";
 import AlignQCModal from "../components/AlignQcModal";
 import EditOrderModal from "../components/EditOrderModal";
@@ -13,6 +13,7 @@ import BulkRevisedEtdModal from "../components/BulkRevisedEtdModal";
 import OrderEtdWithHistory from "../components/OrderEtdWithHistory";
 import OrderReferenceDocuments from "../components/OrderReferenceDocuments";
 import OrderQuantityWithHistory from "../components/OrderQuantityWithHistory";
+import OrderItemHistoryCells from "../components/OrderItemHistoryCells";
 import ItemOrderPresenceTooltip from "../components/ItemOrderPresenceTooltip";
 import SortHeaderButton from "../components/SortHeaderButton";
 import Tooltip from "../components/Tooltip";
@@ -173,6 +174,7 @@ const Orders = () => {
     hasPermission("uploads", "upload");
   const canAlignQc = hasPermission("qc", "assign");
   const canEditOrder = hasPermission("orders", "edit");
+  const canViewOrderHistory = !isViewerRole(user?.role) && hasPermission("orders", "view");
   const canArchiveOrder = hasPermission("orders", "delete");
   const showActionColumn = canManageOrders || isViewOnly;
 
@@ -287,19 +289,6 @@ const Orders = () => {
       setArchiving(false);
     }
   };
-  const navigateToItemOrdersHistory = useCallback(
-    (item) => {
-      const itemCode = String(item?.item_code || "").trim();
-      if (!itemCode) return;
-      navigate(`/items/${encodeURIComponent(itemCode)}/orders-history`, {
-        state: {
-          fromItems: `${location.pathname}${location.search}`,
-        },
-      });
-    },
-    [location.pathname, location.search, navigate],
-  );
-
   return (
     <>
       <Navbar />
@@ -429,17 +418,7 @@ const Orders = () => {
 
                       return (
                       <tr key={order._id}>
-                        <td
-                        style={{ cursor: order?.item?.item_code ? "pointer" : "default" }}
-                          onClick={
-                            order?.item.item_code
-                              ? () => navigateToItemOrdersHistory(order.item)
-                              :() => {console.log("clicked but no item code")}
-                          }
-                        >
-                          {order?.item?.item_code || "N/A"}
-                        </td>
-                        <td>{order.item?.description}</td>
+                        <OrderItemHistoryCells order={order} canViewHistory={canViewOrderHistory} />
                         <td>
                           <OrderQuantityWithHistory
                             orderId={order?.order_id}

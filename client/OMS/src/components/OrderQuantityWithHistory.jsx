@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatDateDDMMYYYY } from "../utils/date";
 import { getOrderEditLogs } from "../services/orders.service";
-import HoverPortal from "./HoverPortal";
+import OrderHistoryContent from "./OrderHistoryContent";
 import Tooltip from "./Tooltip";
 import "../App.css";
 
@@ -140,60 +139,15 @@ const OrderQuantityWithHistory = ({
   }
 
   return (
-  <Tooltip
-    onOpen={loadHistory}
-    content={
-      <>
-        {historyState.status === "loading" ? (
-          <div className="tooltip-empty">
-            Loading order quantity history...
-          </div>
-        ) : historyState.status === "error" ? (
-          <div className="tooltip-empty">{historyState.error}</div>
-        ) : historyState.items.length === 0 ? (
-          <div className="tooltip-empty">
-            No order quantity history.
-          </div>
-        ) : (
-          <>
-            <div className="tooltip-title">
-              Order Quantity History
-            </div>
-
-            {historyState.items.map((entry) => (
-              <div key={entry.id} className="tooltip-entry">
-                <div className="tooltip-row">
-                  <span>{entry.before || "-"}</span>
-                  <span className="tooltip-detail">→</span>
-                  <span>{entry.after || "-"}</span>
-                </div>
-
-                <div className="tooltip-detail">
-                  {formatDateDDMMYYYY(entry.updated_at, "-")}
-                  {entry.updated_by_name
-                    ? ` | ${entry.updated_by_name}`
-                    : ""}
-                </div>
-
-                {entry.remarks && (
-                  <div className="tooltip-detail">
-                    {entry.remarks}
-                  </div>
-                )}
-              </div>
-            ))}
-          </>
-        )}
-      </>
-    }
-  >
-    <span
-      className={`om-order-quantity-history-label ${className}`}
+    <Tooltip
+      onOpen={loadHistory}
+      content={<OrderHistoryContent title="Order Quantity History" {...historyState} />}
     >
-      {formattedQuantity}
-    </span>
-  </Tooltip>
-);
+      <span className={`om-order-quantity-history-label ${className}`}>
+        {formattedQuantity}
+      </span>
+    </Tooltip>
+  );
 };
 
 export default OrderQuantityWithHistory;

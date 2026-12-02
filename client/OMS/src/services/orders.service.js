@@ -188,6 +188,11 @@ export const getOrderEditLogs = async (params = {}) => {
   return res.data;
 };
 
+export const getOrderItemHistory = async (orderRowId) => {
+  const res = await axios.get(`/orders/${encodeURIComponent(orderRowId)}/item-history`);
+  return res.data?.data;
+};
+
 export const exportOrders = async (params = {}, format = "xlsx") => {
   return axios.get("/orders/export", {
     responseType: "blob",

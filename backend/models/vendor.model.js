@@ -63,6 +63,13 @@ const vendorSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  created_by: {
+    type: new mongoose.Schema({
+      user: { type: mongoose.Schema.Types.ObjectId, ref: "users", required: true, immutable: true },
+      name: { type: String, trim: true, immutable: true },
+    }, { _id: false }),
+    immutable: true,
+  },
   updated_at: {
     type: Date,
     default: Date.now,
