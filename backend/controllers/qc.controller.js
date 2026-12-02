@@ -2480,7 +2480,9 @@ const resolveLatestInspectionRecordForRequestEntry = (inspectionRecords = [], re
     return !latest || timestamp(candidate) >= timestamp(latest) ? candidate : latest;
   }, null);
 
-const requireCurrentRequest = (req, res, latestRequest) => {
+const validateCurrentRequest = (req, res, latestRequest) => {
+  // Older OMS tabs omit the request ID and still go through the current inspector checks.
+  if (!hasOwn(req.body, "request_history_id")) return true;
   if (String(req.body?.request_history_id || "") === String(latestRequest?._id || "")) return true;
   res.status(409).json({
     code: "QC_REQUEST_CHANGED",
@@ -5886,7 +5888,7 @@ const updateQC = async (req, res) => {
     const latestRequestEntry = resolveLatestRequestEntry(
       qc?.request_history || [],
     );
-    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
+    if (!validateCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||
@@ -9789,7 +9791,7 @@ const markGoodsNotReady = async (req, res) => {
     const imageUploadIntentId = normalizeText(
       req.body?.image_upload_intent_id || req.body?.imageUploadIntentId,
     );
-    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
+    if (!validateCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||
@@ -10075,7 +10077,7 @@ const rejectAllQc = async (req, res) => {
     const latestRequestEntry = resolveLatestRequestEntry(
       qc?.request_history || [],
     );
-    if (!requireCurrentRequest(req, res, latestRequestEntry)) return;
+    if (!validateCurrentRequest(req, res, latestRequestEntry)) return;
     const latestRequestedQuantity = resolveRequestedQuantityFromQc(qc);
     const hasQcRequest =
       (Array.isArray(qc?.request_history) && qc.request_history.length > 0) ||

@@ -5,9 +5,10 @@ const replicaSet = require("./helpers/labelReplicaSet");
 const Order = require("../models/order.model");
 const QC = require("../models/qc.model");
 const Inspection = require("../models/inspection.model");
+const Item = require("../models/item.model");
 const User = require("../models/user.model");
 const Vendor = require("../models/vendor.model");
-const { getQCById, deleteInspectionRecord, updateQC } = require("../controllers/qc.controller");
+const { getQCById, deleteInspectionRecord, markGoodsNotReady, updateQC } = require("../controllers/qc.controller");
 
 const oid = () => new Types.ObjectId();
 const admin = { _id: oid(), role: "admin", name: "Test admin" };
@@ -80,6 +81,48 @@ test("QC request identity and deletion on a disposable MongoDB replica set", asy
       user: assigned, get: () => undefined }, stale);
     assert.equal(stale.statusCode, 409, stale.body?.message);
     assert.equal(stale.body.code, "QC_REQUEST_CHANGED");
+  });
+
+  await t.test("older Goods Not Ready forms work for the assigned inspector and explicit stale IDs still fail", async () => {
+    const { qcId, history, inspections } = await seedQc({ requests: 2, links: [1] });
+    const submit = async (user, body = {}) => {
+      const res = response();
+      await markGoodsNotReady({ params: { id: String(qcId) }, body: { reason: "Materials unavailable", ...body }, user }, res);
+      return res;
+    };
+
+    for (const request_history_id of [null, String(history[0]._id)]) {
+      const stale = await submit(assigned, { request_history_id });
+      assert.equal(stale.statusCode, 409);
+      assert.equal(stale.body.code, "QC_REQUEST_CHANGED");
+    }
+    assert.equal((await submit(previous)).statusCode, 403);
+    assert.equal((await Inspection.findById(inspections[0]._id).lean()).status, "pending");
+
+    const legacy = await submit(assigned);
+    assert.equal(legacy.statusCode, 200, legacy.body?.message);
+    const inspection = await Inspection.findById(inspections[0]._id).lean();
+    assert.equal(inspection.status, "goods not ready");
+    assert.equal(String(inspection.request_history_id), String(history[1]._id));
+    assert.equal(inspection.goods_not_ready.reason, "Materials unavailable");
+  });
+
+  await t.test("older QC update forms can save without a request ID", async () => {
+    const { qcId } = await seedQc();
+    await Item.collection.insertOne({ code: String(qcId), barcode_exempted: true, brand: "Giga", vendors: [vendor] });
+    const res = response();
+    await updateQC({ params: { id: String(qcId) }, body: {
+      remarks: "Saved from an older tab",
+      qc_checked: 1,
+      qc_passed: 0,
+      qc_rejected: 0,
+      vendor_provision: 1,
+      inspected_item_sizes: [{ L: 10, B: 10, H: 10, net_weight: 1 }],
+      inspected_box_sizes: [{ L: 12, B: 12, H: 12, gross_weight: 2 }],
+    },
+      user: assigned, get: () => undefined }, res);
+    assert.equal(res.statusCode, 200, res.body?.message);
+    assert.equal((await QC.findById(qcId).lean()).remarks, "Saved from an older tab");
   });
 
   await t.test("deleting one inspection preserves a request still linked to another inspection", async () => {
