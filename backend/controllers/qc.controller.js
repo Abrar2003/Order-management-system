@@ -12279,6 +12279,38 @@ exports.addQcReminders = async (req, res) => {
   }
 };
 
+exports.changeOrderReminder = async (req, res) => {
+  if (!isManagerLikeRole(req.user?.role)) {
+    return res.status(403).json({ message: "Only admins and managers can change reminders" });
+  }
+  const reminderId = req.params.reminderId;
+  if (!mongoose.isObjectIdOrHexString(reminderId)) {
+    return res.status(400).json({ message: "Invalid reminder id" });
+  }
+  const deleting = req.method === "DELETE";
+  const comment = typeof req.body?.comment === "string" ? req.body.comment.trim() : "";
+  if (!deleting && (!comment || comment.length > 2000)) {
+    return res.status(400).json({ message: "Enter a reminder comment of 1 to 2000 characters" });
+  }
+  try {
+    const result = await Order.updateOne(
+      applyDataAccessMatch({ archived: { $ne: true }, "reminders._id": reminderId }, req.user),
+      {
+        ...(deleting ? { $pull: { reminders: { _id: reminderId } } } : {}),
+        $set: {
+          updated_by: buildAuditActor(req.user),
+          ...(!deleting ? { "reminders.$.comment": comment } : {}),
+        },
+      },
+    );
+    if (!result.matchedCount) return res.status(404).json({ message: "Reminder not found" });
+    return res.json({ message: deleting ? "Reminder deleted" : "Reminder updated" });
+  } catch (error) {
+    console.error("Change order reminder error:", error);
+    return res.status(500).json({ message: "Failed to change reminder" });
+  }
+};
+
 exports.resolveOrderReminder = async (req, res) => {
   try {
     const reminderId = String(req.params.reminderId || "").trim();

@@ -553,6 +553,8 @@ const ItemDetails = () => {
   const [savingReminder, setSavingReminder] = useState(false);
   const [reminderMessage, setReminderMessage] = useState("");
   const [resolveReminderError, setResolveReminderError] = useState("");
+  const [editingReminder, setEditingReminder] = useState(null);
+  const [changingReminder, setChangingReminder] = useState(false);
   const [adminReminderPopupOpen, setAdminReminderPopupOpen] = useState(false);
   const [resolvingReminderId, setResolvingReminderId] = useState("");
   const adminReminderPopupShownRef = useRef("");
@@ -671,6 +673,25 @@ const ItemDetails = () => {
       setSavingReminder(false);
     }
   }, [canCreateReminder, fetchDetails, isManager, reminderAnchor, reminderComment, reminderImage, reminderType, resolvedItemCode]);
+
+  const changeReminder = async (reminderId, comment) => {
+    if (changingReminder || resolvingReminderId) return;
+    const deleting = comment === undefined;
+    if (deleting && !window.confirm("Delete this reminder from the item's history?")) return;
+    setChangingReminder(true);
+    setResolveReminderError("");
+    try {
+      const url = `/qc/reminders/${encodeURIComponent(reminderId)}`;
+      if (deleting) await api.delete(url);
+      else await api.patch(url, { comment });
+      setEditingReminder(null);
+      await fetchDetails();
+    } catch (error) {
+      setResolveReminderError(error?.response?.data?.message || "Failed to change reminder.");
+    } finally {
+      setChangingReminder(false);
+    }
+  };
 
   const resolveReminder = useCallback(async (reminderId) => {
     if (!reminderId || resolvingReminderId) return;
@@ -1499,7 +1520,19 @@ const ItemDetails = () => {
                                 <span className="small text-secondary">PO {reminder.order_id || "—"}</span>
                                 <span className={`badge ${isClosed ? "text-bg-success" : "text-bg-warning"}`}>{isClosed ? "Closed" : "Open"}</span>
                               </div>
-                              <div className="mt-1 text-break" style={{ whiteSpace: "pre-wrap" }}>{reminder.comment}</div>
+                              {editingReminder?.id === reminder._id ? (
+                                <form className="mt-2" onSubmit={(event) => {
+                                  event.preventDefault();
+                                  void changeReminder(reminder._id, editingReminder.comment.trim());
+                                }}>
+                                  <textarea aria-label="Reminder comment" className="form-control mb-2" rows={3} maxLength={2000} value={editingReminder.comment} disabled={changingReminder}
+                                    onChange={(event) => setEditingReminder({ ...editingReminder, comment: event.target.value })} />
+                                  <button type="submit" className="btn btn-primary btn-sm me-2" disabled={changingReminder || !editingReminder.comment.trim()}>Save</button>
+                                  <button type="button" className="btn btn-outline-secondary btn-sm" disabled={changingReminder} onClick={() => setEditingReminder(null)}>Cancel</button>
+                                </form>
+                              ) : (
+                                <div className="mt-1 text-break" style={{ whiteSpace: "pre-wrap" }}>{reminder.comment}</div>
+                              )}
                               <div className="small text-secondary mt-2">
                                 Added by {reminder.created_by?.name || "—"} · {formatDateTimeIST(reminder.createdAt)}
                               </div>
@@ -1516,8 +1549,17 @@ const ItemDetails = () => {
                                     View attachment
                                   </button>
                                 )}
+                                {isManager && canEditQc && editingReminder?.id !== reminder._id && (
+                                  <>
+                                    <button type="button" className="btn btn-outline-primary btn-sm" disabled={changingReminder || Boolean(resolvingReminderId)} onClick={() => {
+                                      setResolveReminderError("");
+                                      setEditingReminder({ id: reminder._id, comment: reminder.comment });
+                                    }}>Edit</button>
+                                    <button type="button" className="btn btn-outline-danger btn-sm" disabled={changingReminder || Boolean(resolvingReminderId)} onClick={() => changeReminder(reminder._id)}>Delete</button>
+                                  </>
+                                )}
                                 {!isClosed && reminder.type === "admin" && isManager && canEditQc && (
-                                  <button type="button" className="btn btn-outline-success btn-sm" onClick={() => resolveReminder(reminder._id)} disabled={Boolean(resolvingReminderId)}>
+                                  <button type="button" className="btn btn-outline-success btn-sm" onClick={() => resolveReminder(reminder._id)} disabled={changingReminder || Boolean(resolvingReminderId)}>
                                     {resolvingReminderId === reminder._id ? "Resolving..." : "Resolve"}
                                   </button>
                                 )}

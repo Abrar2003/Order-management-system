@@ -24,6 +24,33 @@ const reply = () => ({
   json(body) { this.body = body; return this; },
 });
 
+test("only admins and managers can edit or delete reminders inside their data scope", async (t) => {
+  const { changeOrderReminder } = require("../controllers/qc.controller");
+  const reminderId = "507f1f77bcf86cd799439031";
+  const updates = [];
+  t.mock.method(Order, "updateOne", async (match, update) => {
+    assert.match(JSON.stringify(match), /Vendor A/);
+    assert.match(JSON.stringify(match), new RegExp(reminderId));
+    updates.push(update);
+    return { matchedCount: 1 };
+  });
+  for (const [role, method, comment, expected] of [
+    ["QC", "DELETE", undefined, 403],
+    ["manager", "PATCH", "   ", 400],
+    ["manager", "PATCH", " Revised reminder ", 200],
+    ["admin", "DELETE", undefined, 200],
+  ]) {
+    const res = reply();
+    await changeOrderReminder({
+      method, params: { reminderId }, body: { comment }, user: { role, allowed_vendors: [vendor] },
+    }, res);
+    assert.equal(res.statusCode ?? 200, expected);
+  }
+  assert.equal(updates.length, 2);
+  assert.equal(updates[0].$set["reminders.$.comment"], "Revised reminder");
+  assert.deepEqual(updates[1].$pull, { reminders: { _id: reminderId } });
+});
+
 test("item reminder filters count matches before pagination and retain both tags for mixed items", async (t) => {
   const items = ["NO-NOTES", "OPEN", "BOTH.1", "CLOSED"].map((code) => ({ code }));
   const orders = [

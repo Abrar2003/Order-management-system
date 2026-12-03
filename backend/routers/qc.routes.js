@@ -111,6 +111,16 @@ router.patch(
   qcController.resolveOrderReminder,
 );
 
+for (const method of ["patch", "delete"]) {
+  router[method](
+    "/reminders/:reminderId",
+    auth,
+    requirePermission("qc", "edit"),
+    invalidateQcOnSuccess,
+    qcController.changeOrderReminder,
+  );
+}
+
 router.post(
   "/:id/reminders",
   auth,
