@@ -116,6 +116,44 @@ const QuantityTag = ({ type, label, value, hideWhenZero = false }) => {
   );
 };
 
+const getDelayedPoSummaryRowClass = (row) => {
+  if (row.pending_quantity > 0) return "delayed-po-summary-row has-pending-inspection";
+  if (row.order_quantity <= 0) return "";
+  return row.shipped_quantity > 0
+    ? "delayed-po-summary-row is-packed-partially-shipped"
+    : "delayed-po-summary-row is-packed-unshipped";
+};
+
+const DelayedPoSummaryLegend = ({ className }) => (
+  <div className={`delayed-po-summary-legend ${className}`}>
+    <span className="small text-secondary fw-semibold">Legend:</span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch has-pending-inspection" />
+      Has quantities pending inspection
+    </span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch is-packed-partially-shipped" />
+      Fully packed, partially shipped
+    </span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch is-packed-unshipped" />
+      Fully packed, awaiting shipment
+    </span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch is-shipped-tag" />
+      Shipped items
+    </span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch is-inspected-tag" />
+      Inspected items
+    </span>
+    <span className="delayed-po-legend-entry">
+      <span className="delayed-po-legend-swatch is-pending-tag" />
+      Pending items
+    </span>
+  </div>
+);
+
 const getDelayedPoPdfRowClass = (row = {}) => {
   const orderQuantity = Number(row?.order_quantity || 0);
   const shippedQuantity = Number(row?.shipped_quantity || 0);
@@ -688,29 +726,7 @@ const DelayedPoReports = () => {
               <div className="small text-secondary">
                 Aggregated totals for the currently selected filters.
               </div>
-              <div className="delayed-po-summary-legend mt-3">
-                <span className="small text-secondary fw-semibold">Legend:</span>
-                <span className="delayed-po-legend-entry">
-                  <span className="delayed-po-legend-swatch is-completely-pending" />
-                  Completely pending PO
-                </span>
-                <span className="delayed-po-legend-entry">
-                  <span className="delayed-po-legend-swatch has-shipped-quantity" />
-                  Has shipped quantity
-                </span>
-                <span className="delayed-po-legend-entry">
-                  <span className="delayed-po-legend-swatch is-shipped-tag" />
-                  Shipped items
-                </span>
-                <span className="delayed-po-legend-entry">
-                  <span className="delayed-po-legend-swatch is-inspected-tag" />
-                  Inspected items
-                </span>
-                <span className="delayed-po-legend-entry">
-                  <span className="delayed-po-legend-swatch is-pending-tag" />
-                  Pending items
-                </span>
-              </div>
+              <DelayedPoSummaryLegend className="mt-3" />
             </div>
             <div className="card-body p-0">
               <div className="table-responsive">
@@ -731,13 +747,7 @@ const DelayedPoReports = () => {
                     {paginatedPoSummaryRows.map((row) => (
                       <tr
                         key={`summary-${row.order_id}-${row.brand}-${row.vendor}`}
-                        className={
-                          row.pending_item_count === row.item_count
-                            ? "delayed-po-summary-row is-completely-pending"
-                            : row.shipped_quantity > 0
-                              ? "delayed-po-summary-row has-shipped-quantity"
-                              : ""
-                        }
+                        className={getDelayedPoSummaryRowClass(row)}
                       >
                         <td>
                           <button
@@ -836,34 +846,16 @@ const DelayedPoReports = () => {
                           : exportVendor}
                       </span>
                     </div>
-                    <div className="delayed-po-summary-legend delayed-po-pdf-summary-legend">
-                      <span>Legend:</span>
-                      <span className="delayed-po-legend-entry">
-                        <span className="delayed-po-legend-swatch is-completely-pending" />
-                        Completely pending PO
-                      </span>
-                      <span className="delayed-po-legend-entry">
-                        <span className="delayed-po-legend-swatch has-shipped-quantity" />
-                        Has shipped quantity
-                      </span>
-                      <span className="delayed-po-legend-entry">
-                        <span className="delayed-po-legend-swatch is-shipped-tag" />
-                        Shipped items
-                      </span>
-                      <span className="delayed-po-legend-entry">
-                        <span className="delayed-po-legend-swatch is-inspected-tag" />
-                        Inspected items
-                      </span>
-                      <span className="delayed-po-legend-entry">
-                        <span className="delayed-po-legend-swatch is-pending-tag" />
-                        Pending items
-                      </span>
-                    </div>
                   </header>
 
                   <div className="delayed-po-pdf-summary-table-wrap">
                     <table className="delayed-po-pdf-summary-table">
                       <thead>
+                        <tr className="delayed-po-pdf-legend-row">
+                          <td colSpan={8}>
+                            <DelayedPoSummaryLegend className="delayed-po-pdf-summary-legend" />
+                          </td>
+                        </tr>
                         <tr>
                           <th>PO</th>
                           <th>Brand</th>
@@ -879,13 +871,7 @@ const DelayedPoReports = () => {
                         {pdfPoSummaryRows.map((row) => (
                           <tr
                             key={`pdf-summary-${row.order_id}-${row.brand}-${row.vendor}`}
-                            className={
-                              row.pending_item_count === row.item_count
-                                ? "is-completely-pending"
-                                : row.shipped_quantity > 0
-                                  ? "has-shipped-quantity"
-                                  : ""
-                            }
+                            className={getDelayedPoSummaryRowClass(row)}
                           >
                             <td className="delayed-po-pdf-po">{row.order_id}</td>
                             <td>{row.brand}</td>
