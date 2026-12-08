@@ -7,6 +7,7 @@ const { resolveOrderRowCbmSummaryWithStoredFallback } = require("../services/shi
 
 const fixtures = [
   { code: "8824177", inspected_item_sizes: [{ remark: "item", L: 120, B: 120, H: 77.5 }],
+    pis_box_sizes: [{ remark: "box", L: 100, B: 100, H: 50 }],
     inspected_box_sizes: [{ remark: "top", L: 135.5, B: 16.5, H: 135 }, { remark: "base", L: 57, B: 58, H: 81 }] },
   { code: "PIS", pis_box_sizes: [{ remark: "box", L: 100, B: 100, H: 50 }] },
   { code: "CARTON", inspected_box_mode: "carton", inspected_box_sizes: [
@@ -19,10 +20,8 @@ const fixtures = [
   { code: "MISSING" },
 ];
 const orders = fixtures.map((itemDoc, index) => {
-  const orderEntry = index === 0
-    ? { status: "Inspection Done", qc_record: { inspection_record: ["inspection-1"] } }
-    : { status: "Pending", qc_record: { inspection_record: [] } };
-  const summary = resolveOrderRowCbmSummaryWithStoredFallback({ itemDoc, quantity: 15, storedTotalCbm: 9, orderEntry });
+  const orderEntry = { status: "Pending", qc_record: { inspection_record: [] } };
+  const summary = resolveOrderRowCbmSummaryWithStoredFallback({ itemDoc, quantity: 15, storedTotalCbm: 9, orderEntry, preferInspected: true });
   return { _id: `order-${index}`, order_id: "117160", brand: "Giga", vendor: "Boranada", ...orderEntry,
     quantity: 15, shipment: [], item: { item_code: itemDoc.code, description: "Packing CBM regression" },
     order_date: "2026-10-16", ETD: "2027-01-15", cbm_summary: summary, pending_cbm: summary.total };
@@ -111,7 +110,7 @@ const server = http.createServer((req, res) => {
       }
     }
     assert.deepEqual(errors, []);
-    console.log("Orders CBM: packing sources, all packing modes, N/A, unchanged total/pending, hover and keyboard tooltips passed at desktop/mobile widths.");
+    console.log("Orders CBM: inspected-first packing, PIS fallback, totals, and hover and keyboard tooltips passed at desktop/mobile widths.");
   } finally {
     if (browser) await browser.close();
     await new Promise((resolve) => server.close(resolve));

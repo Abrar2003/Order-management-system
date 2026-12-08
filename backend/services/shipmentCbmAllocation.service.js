@@ -71,10 +71,8 @@ const hasCompletedInspection = (orderEntry = null) => {
   return ["Inspection Done", "Partial Shipped", "Shipped"].includes(status);
 };
 
-const resolvePackingCbm = (itemDoc, orderEntry = null) => {
-  const sources = hasCompletedInspection(orderEntry)
-    ? ["inspected", "pis"]
-    : ["pis", "inspected"];
+const resolvePackingCbm = (itemDoc, preferInspected) => {
+  const sources = preferInspected ? ["inspected", "pis"] : ["pis", "inspected"];
   for (const source of sources) {
     const sizes = itemDoc?.[`${source}_box_sizes`];
     const mode = detectBoxPackagingMode(itemDoc?.[`${source}_box_mode`], sizes);
@@ -115,7 +113,12 @@ const resolvePackingCbm = (itemDoc, orderEntry = null) => {
   return null;
 };
 
-const resolveOrderRowCbmSummary = (itemDoc = null, orderQuantity = 0, orderEntry = null) => {
+const resolveOrderRowCbmSummary = (
+  itemDoc = null,
+  orderQuantity = 0,
+  orderEntry = null,
+  { preferInspected = hasCompletedInspection(orderEntry) } = {},
+) => {
   if (!itemDoc || typeof itemDoc !== "object") {
     return {
       source: null,
@@ -125,7 +128,7 @@ const resolveOrderRowCbmSummary = (itemDoc = null, orderQuantity = 0, orderEntry
     };
   }
 
-  const packing = resolvePackingCbm(itemDoc, orderEntry);
+  const packing = resolvePackingCbm(itemDoc, preferInspected);
   // Preserve product-volume fallbacks for legacy totals only, never for Item CBM.
   let perItem = getItemSizeCbm(itemDoc?.inspected_item_sizes);
   let perItemSource = "inspected_item";
@@ -214,8 +217,9 @@ const resolveOrderRowCbmSummaryWithStoredFallback = ({
   quantity = 0,
   storedTotalCbm = 0,
   orderEntry = null,
+  preferInspected,
 } = {}) => {
-  const calculatedSummary = resolveOrderRowCbmSummary(itemDoc, quantity, orderEntry);
+  const calculatedSummary = resolveOrderRowCbmSummary(itemDoc, quantity, orderEntry, { preferInspected });
   if (toPositiveCbmNumber(calculatedSummary?.total) > 0) {
     return calculatedSummary;
   }
@@ -238,6 +242,7 @@ const resolveShipmentRowCbm = ({
   inspectedBoxSizes = [],
   inspectedBoxMode = "",
   orderEntry = null,
+  preferInspected,
 } = {}) => {
   const shippedQuantity = Math.max(0, Number(shipmentQuantity || 0));
   if (shippedQuantity <= 0) return 0;
@@ -251,7 +256,7 @@ const resolveShipmentRowCbm = ({
     if (inspectionCbm > 0) return toRoundedCbmValue(inspectionCbm);
   }
 
-  const shipmentCbmSummary = resolveOrderRowCbmSummary(itemDoc, shippedQuantity, orderEntry);
+  const shipmentCbmSummary = resolveOrderRowCbmSummary(itemDoc, shippedQuantity, orderEntry, { preferInspected });
   if (Number(shipmentCbmSummary?.total || 0) > 0) {
     return toRoundedCbmValue(shipmentCbmSummary.total);
   }

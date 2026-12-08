@@ -62,6 +62,32 @@ test("the Orders response displays recorded item corrections and keeps the saved
   assert.equal(res.body[0].item.description, "Beige cabinet");
 });
 
+test("Orders CBM prefers Item inspected packing by availability and deducts shipments at the same rate", async (t) => {
+  const pisBoxes = [{ remark: "box", L: 100, B: 100, H: 25 }];
+  const rows = [
+    order("A", "Cabinet", { status: "Pending", quantity: 10 }),
+    order("A", "Cabinet", { status: "Partial Shipped", quantity: 10, shipment: [{ quantity: 4 }] }),
+    order("B", "Chair", { status: "Inspection Done", quantity: 10, qc_record: { inspection_record: ["visit-1"] } }),
+  ];
+  t.mock.method(Order, "find", () => asQuery(rows));
+  t.mock.method(Item, "find", () => asQuery([
+    { code: "A", pis_box_sizes: pisBoxes, inspected_box_sizes: [{ remark: "box", L: 100, B: 100, H: 40 }] },
+    { code: "B", pis_box_sizes: pisBoxes, inspected_box_sizes: [{ remark: "box", L: 100, B: 100, H: 0 }] },
+  ]));
+  const res = response();
+
+  await orderController.getOrderById({ params: { id: "PO-1" }, user: admin }, res);
+
+  assert.equal(res.code, 200);
+  assert.deepEqual(res.body.map(({ cbm_summary: { source, per_item, total }, pending_cbm }) => (
+    { source, per_item, total, pending_cbm }
+  )), [
+    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 4 },
+    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 2.4 },
+    { source: "pis_box", per_item: 0.25, total: 2.5, pending_cbm: 2.5 },
+  ]);
+});
+
 test("description history includes catalog corrections ahead of the original order value", async (t) => {
   mockLogs(t, [log(6, "A", [change("Description", "Not Set", "Beige cabinet")], { order_row: ROW_ID })], [], correctedItem);
 

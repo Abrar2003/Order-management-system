@@ -6931,6 +6931,7 @@ exports.getOrderById = async (req, res) => {
         quantity: orderRow?.quantity,
         storedTotalCbm: storedPoCbm,
         orderEntry: orderRow,
+        preferInspected: true,
       });
       const shippedCbm = (
         Array.isArray(orderRow?.shipment) ? orderRow.shipment : []
@@ -6943,6 +6944,7 @@ exports.getOrderById = async (req, res) => {
             storedPoCbm,
             shipmentQuantity: shipmentEntry?.quantity,
             orderEntry: orderRow,
+            preferInspected: true,
           }),
         0,
       );
