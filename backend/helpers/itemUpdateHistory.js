@@ -214,9 +214,13 @@ const getItemDescriptionCorrections = (item, storedDescription) => {
   return [];
 };
 
-const boxDimensionsKey = (sizes) => Array.isArray(sizes)
-  ? JSON.stringify(sizes.map((box) => [Number(box?.L), Number(box?.B), Number(box?.H)]).sort())
-  : null;
+const boxDimensionsKey = (sizes, ignoreOrientation = false) => {
+  if (!Array.isArray(sizes)) return null;
+  return JSON.stringify(sizes.map((box) => {
+    const dimensions = [Number(box?.L), Number(box?.B), Number(box?.H)];
+    return ignoreOrientation ? dimensions.sort((a, b) => a - b) : dimensions;
+  }).sort());
+};
 
 const getInspectedBoxSourceQcId = (item) => {
   const change = item?.update_history?.findLast((entry) => (
@@ -226,8 +230,9 @@ const getInspectedBoxSourceQcId = (item) => {
     )
   ));
   const qcId = change?.metadata?.qc_id;
+  // Saving the Item can rotate box dimensions to match the reference layout.
   return mongoose.isObjectIdOrHexString(qcId) &&
-    boxDimensionsKey(change.after?.inspected_box_sizes) === boxDimensionsKey(item.inspected_box_sizes)
+    boxDimensionsKey(change.after?.inspected_box_sizes, true) === boxDimensionsKey(item.inspected_box_sizes, true)
     ? String(qcId)
     : null;
 };

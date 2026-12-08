@@ -66,13 +66,14 @@ test("the Orders response displays recorded item corrections and keeps the saved
 test("Orders CBM prefers Item inspected packing by availability and deducts shipments at the same rate", async (t) => {
   const pisBoxes = [{ remark: "box", L: 100, B: 100, H: 25 }];
   const measuredBoxes = [{ remark: "box", L: 100, B: 100, H: 40 }];
+  const recordedBoxes = [{ remark: "box", L: 100, B: 40, H: 100 }];
   const sizeAudit = (before, after, qcId) => ({
     changed_fields: ["inspected_box_sizes"],
     before: { inspected_box_sizes: before },
     after: { inspected_box_sizes: after },
     metadata: { qc_id: qcId },
   });
-  const sourceAudit = sizeAudit([], measuredBoxes, ROW_ID);
+  const sourceAudit = sizeAudit([], recordedBoxes, ROW_ID);
   const rows = [
     order("A", "Cabinet", { status: "Pending", quantity: 10 }),
     order("A", "Cabinet", { status: "Partial Shipped", quantity: 10, shipment: [{ quantity: 4 }] }),
@@ -84,7 +85,7 @@ test("Orders CBM prefers Item inspected packing by availability and deducts ship
   t.mock.method(Item, "find", () => asQuery([
     { code: "A", pis_box_sizes: pisBoxes, inspected_box_sizes: measuredBoxes, update_history: [
       sourceAudit,
-      sizeAudit(measuredBoxes, [{ ...measuredBoxes[0], gross_weight: 3 }], OTHER_ID),
+      sizeAudit(recordedBoxes, [{ ...recordedBoxes[0], gross_weight: 3 }], OTHER_ID),
     ] },
     { code: "B", pis_box_sizes: pisBoxes, inspected_box_sizes: [{ remark: "box", L: 100, B: 100, H: 0 }] },
     { code: "C", inspected_box_sizes: pisBoxes, update_history: [sourceAudit, sizeAudit(measuredBoxes, pisBoxes)] },
