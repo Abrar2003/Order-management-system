@@ -69,6 +69,43 @@ test("item-code filters retain the matched PO's combined status", async (t) => {
   assert.equal(res.body.data[0].totalStatus, "Pending");
 });
 
+test("Open Orders totals use inspected item packing before PIS, even on pending lines", async (t) => {
+  const orderLine = {
+    order_id: "PO-1",
+    brand: "Giga",
+    vendor: "Vendor",
+    quantity: 10,
+    total_po_cbm: 99,
+    qc_record: { quantities: { qc_passed: 0 } },
+  };
+  const items = [
+    { code: "ITEM-1", inspectedHeight: 40, pisHeight: 25, shipment: [{ quantity: 2 }] },
+    { code: "ITEM-2", inspectedHeight: 0, pisHeight: 20, shipment: [] },
+    { code: "ITEM-3", inspectedHeight: 0, pisHeight: 0, shipment: [] },
+  ];
+  const box = (height) => ({ remark: "box", L: 100, B: 100, H: height });
+  t.mock.method(Order, "find", () => asQuery(items.map(({ code, shipment }) => ({
+    ...orderLine,
+    item: { item_code: code },
+    shipment,
+  }))));
+  t.mock.method(Item, "find", () => asQuery(items.map(({ code, inspectedHeight, pisHeight }) => ({
+    code,
+    inspected_box_sizes: [box(inspectedHeight)],
+    pis_box_sizes: [box(pisHeight)],
+  }))));
+
+  const res = response();
+  await getOrdersByFiltersDb({
+    query: { po_bucket: "open" },
+    user: { role: "admin", allowed_brands: [], allowed_vendors: ["all"] },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data[0].total_cbm, 6);
+  assert.equal(res.body.data[0].total_pending_cbm, 5.2);
+});
+
 test("country filters limit the order list and vendor options", async (t) => {
   let match;
   let vendorMatch;

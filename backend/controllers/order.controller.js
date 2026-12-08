@@ -3454,46 +3454,26 @@ const buildPoBucketDataset = async ({
       status: lineProgress.status,
     });
     const itemDoc = itemMap.get(itemCodeValue.toLowerCase()) || null;
-    const storedPoCbm = toPositiveCbmNumber(orderEntry?.total_po_cbm);
-    const cbmSummary = resolveOrderRowCbmSummaryWithStoredFallback({
-      itemDoc,
-      quantity: lineProgress.order_quantity,
-      storedTotalCbm: storedPoCbm,
-      orderEntry: { ...orderEntry, qc_record: qcRecord },
-    });
-    groupedEntry.total_cbm += Number(cbmSummary?.total || 0);
+    const calculateLineCbm = (quantity) => {
+      if (!(quantity > 0)) return 0;
+      const { total } = resolveOrderRowCbmSummary(itemDoc, quantity, null, { preferInspected: true });
+      return total || 0;
+    };
+    const totalLineCbm = calculateLineCbm(lineProgress.order_quantity);
+    groupedEntry.total_cbm += totalLineCbm;
     const shippedCbm = (
       Array.isArray(orderEntry?.shipment) ? orderEntry.shipment : []
     ).reduce(
-      (sum, shipmentEntry) =>
-        sum +
-        resolveShipmentRowCbm({
-          itemDoc,
-          orderQuantity: lineProgress.order_quantity,
-          storedPoCbm,
-          shipmentQuantity: shipmentEntry?.quantity,
-          orderEntry: { ...orderEntry, qc_record: qcRecord },
-        }),
+      (sum, shipmentEntry) => sum + calculateLineCbm(shipmentEntry?.quantity),
       0,
     );
-    groupedEntry.total_pending_cbm += Math.max(
-      0,
-      Number(cbmSummary?.total || 0) - shippedCbm,
+    groupedEntry.total_pending_cbm += Math.max(0, totalLineCbm - shippedCbm);
+    groupedEntry.total_shipping_pending_cbm += calculateLineCbm(
+      lineProgress.inspected_unshipped_quantity,
     );
-    groupedEntry.total_shipping_pending_cbm += resolveShipmentRowCbm({
-      itemDoc,
-      orderQuantity: lineProgress.order_quantity,
-      storedPoCbm,
-      shipmentQuantity: lineProgress.inspected_unshipped_quantity,
-      orderEntry: { ...orderEntry, qc_record: qcRecord },
-    });
-    groupedEntry.total_packing_pending_cbm += resolveShipmentRowCbm({
-      itemDoc,
-      orderQuantity: lineProgress.order_quantity,
-      storedPoCbm,
-      shipmentQuantity: lineProgress.pending_inspection_quantity,
-      orderEntry: { ...orderEntry, qc_record: qcRecord },
-    });
+    groupedEntry.total_packing_pending_cbm += calculateLineCbm(
+      lineProgress.pending_inspection_quantity,
+    );
     groupedEntry.order_date = resolveEarlierDate(
       groupedEntry.order_date,
       orderEntry?.order_date,
