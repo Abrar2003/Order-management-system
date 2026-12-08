@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { getTodayISODate } from "./date.js";
 import {
   getCurrentQcRequest,
   getQcUserUpdateRequestAvailability,
@@ -8,7 +9,7 @@ import {
   resolveLatestInspectionRecordForRequestEntry,
 } from "./qcRequests.js";
 
-const today = new Date().toISOString().slice(0, 10);
+const today = getTodayISODate();
 const request = {
   _id: "request-1",
   request_date: today,
@@ -64,6 +65,29 @@ test("an inspected record is a QC rewrite", () => {
 
   assert.equal(availability.isAvailable, true);
   assert.equal(availability.currentUpdateCount, 1);
+});
+
+test("QC actions are available only for today's and tomorrow's requests", (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-12-30T19:00:00.000Z"),
+  });
+  const cases = [
+    ["2026-12-30", false],
+    ["2026-12-31", true],
+    ["2027-01-01", true],
+    ["2027-01-02", false],
+  ];
+
+  for (const [requestDate, expected] of cases) {
+    const availability = getQcUserUpdateRequestAvailability(
+      { request_history: [{ ...request, request_date: requestDate }] },
+      { currentUserId: "qc-user" },
+    );
+
+    assert.equal(availability.isAvailable, expected, requestDate);
+    if (!expected) assert.match(availability.reason, /only for today and tomorrow/);
+  }
 });
 
 test("a shifted request uses its deadline instead of the old request date", () => {

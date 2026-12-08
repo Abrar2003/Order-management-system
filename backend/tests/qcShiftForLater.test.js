@@ -53,6 +53,41 @@ test("shift schemas preserve transfer compatibility", () => {
   );
 });
 
+test("QC request and submitted inspection dates must be today or tomorrow", (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-12-30T19:00:00.000Z"),
+  });
+  const today = "2026-12-31";
+  const cases = [
+    ["2026-12-30", false],
+    [today, true],
+    ["2027-01-01", true],
+    ["2027-01-02", false],
+  ];
+
+  for (const [date, expected] of cases) {
+    const request = { _id: "request-1", inspector: "qc-user", status: "open" };
+    const requestAvailability = __test__.getQcUserLatestRequestAvailability(
+      { request_history: [{ ...request, request_date: date }] },
+      [],
+      { currentUserId: "qc-user" },
+    );
+    const submissionAvailability = __test__.getQcUserLatestRequestAvailability(
+      { request_history: [{ ...request, request_date: today }] },
+      [],
+      { currentUserId: "qc-user", inspectionDate: date },
+    );
+
+    assert.equal(requestAvailability.isAvailable, expected, `Request date: ${date}`);
+    assert.equal(submissionAvailability.isAvailable, expected, `Inspection date: ${date}`);
+    if (!expected) {
+      assert.match(requestAvailability.reason, /only for today and tomorrow/);
+      assert.match(submissionAvailability.reason, /only for today and tomorrow/);
+    }
+  }
+});
+
 test("backend availability honors shifted deadlines", () => {
   const request = {
     _id: "request-1",

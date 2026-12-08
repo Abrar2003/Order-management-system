@@ -40,8 +40,7 @@ import useFormDraft from "../hooks/useFormDraft";
 import useBulkQcImageUpload from "../hooks/useBulkQcImageUpload";
 import { createQcImageUploadIntent } from "../services/qcImages.service";
 import {
-  buildUpdateQcPastDaysMessage,
-  getUpdateQcPastDaysLimit,
+  getUpdateQcDateWindow,
   isLabelExemptUser,
 } from "../utils/qcUpdateAccess";
 import "../App.css";
@@ -520,22 +519,6 @@ const detectBoxPackagingMode = (mode = "", entries = []) =>
 const convertMeasuredBoxEntriesMode = (entries = [], nextMode = BOX_PACKAGING_MODES.INDIVIDUAL) =>
   convertMeasuredBoxEntriesModeUtil(entries, nextMode);
 
-const getUtcDayOffsetFromToday = (isoDateValue) => {
-  const normalizedIso = toISODateString(isoDateValue);
-  if (!normalizedIso) return null;
-  const [year, month, day] = normalizedIso.split("-").map(Number);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return null;
-  }
-  const targetUtc = Date.UTC(year, month - 1, day);
-  const todayIso = toISODateString(new Date());
-  if (!todayIso) return null;
-  const [todayYear, todayMonth, todayDay] = todayIso.split("-").map(Number);
-  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
-  const oneDayMs = 24 * 60 * 60 * 1000;
-  return Math.round((todayUtc - targetUtc) / oneDayMs);
-};
-
 const toSortableTimestamp = (value) => {
   const isoDate = toISODateString(value);
   if (isoDate) {
@@ -871,17 +854,9 @@ const UpdateQcModal = ({
   const isCurrentUserLabelExempt =
     isActualAdmin || isLabelExemptUser(currentUserId);
   const todayIso = toISODateString(new Date());
-  const updateQcPastDaysLimit = getUpdateQcPastDaysLimit({
-    role: normalizedRole,
-    userId: currentUserId,
-  });
-  const updateQcMinAllowedDateIso = (() => {
-    if (updateQcPastDaysLimit === null) return "";
-    const minDate = new Date();
-    minDate.setDate(minDate.getDate() - updateQcPastDaysLimit);
-    return toISODateString(minDate);
-  })();
-  const hasUpdateQcDateWindow = updateQcPastDaysLimit !== null;
+  const updateDateWindow = isManager || isQcUser
+    ? getUpdateQcDateWindow({ role: normalizedRole, userId: currentUserId, todayIso })
+    : null;
 
 
   const [form, setForm] = useState({
@@ -2833,27 +2808,13 @@ const UpdateQcModal = ({
       return;
     }
     if (
-      isManager &&
-      hasUpdateQcDateWindow &&
+      updateDateWindow &&
       lastInspectedDateIso &&
-      (
-        lastInspectedDateIso < updateQcMinAllowedDateIso
-        || lastInspectedDateIso > todayIso
-      )
+      (lastInspectedDateIso < updateDateWindow.minDate ||
+        lastInspectedDateIso > updateDateWindow.maxDate)
     ) {
-      setError(buildUpdateQcPastDaysMessage(normalizedRole, updateQcPastDaysLimit));
+      setError(updateDateWindow.message);
       return;
-    }
-    if (isQcUser && hasUpdateQcDateWindow && lastInspectedDateIso) {
-      const qcDateOffset = getUtcDayOffsetFromToday(lastInspectedDateIso);
-      if (
-        qcDateOffset === null
-        || qcDateOffset < 0
-        || qcDateOffset > updateQcPastDaysLimit
-      ) {
-        setError(buildUpdateQcPastDaysMessage(normalizedRole, updateQcPastDaysLimit));
-        return;
-      }
     }
 
     const existingBoxTopLbhForLabels =
@@ -4450,16 +4411,8 @@ const UpdateQcModal = ({
                   className="form-control"
                   name="last_inspected_date"
                   value={toISODateString(form.last_inspected_date)}
-                  min={
-                    (isManager || isQcUser) && hasUpdateQcDateWindow
-                      ? updateQcMinAllowedDateIso
-                      : undefined
-                  }
-                  max={
-                    (isManager || isQcUser) && hasUpdateQcDateWindow
-                      ? todayIso
-                      : undefined
-                  }
+                  min={updateDateWindow?.minDate}
+                  max={updateDateWindow?.maxDate}
 	                  onChange={(e) =>
 	                    setForm((prev) => ({
 	                      ...prev,

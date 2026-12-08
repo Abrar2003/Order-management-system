@@ -3,10 +3,7 @@ import {
   getTodayISODate,
   toISODateString,
 } from "./date.js";
-import {
-  buildUpdateQcPastDaysMessage,
-  getUpdateQcPastDaysLimit,
-} from "./qcUpdateAccess.js";
+import { getUpdateQcDateWindow } from "./qcUpdateAccess.js";
 
 const normalizeRequestHistoryStatus = (value) => {
   const normalized = String(value || "").trim().toLowerCase();
@@ -154,29 +151,6 @@ const getQcUserUpdateAllowance = ({
   return { isAvailable: true, reason: "", currentUpdateCount };
 };
 
-const getUtcDayOffsetFromToday = (isoDateValue) => {
-  const normalizedIso = toISODateString(isoDateValue);
-  if (!normalizedIso) return null;
-  const [year, month, day] = normalizedIso.split("-").map(Number);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return null;
-  }
-
-  const todayIso = getTodayISODate();
-  if (!todayIso) return null;
-  const [todayYear, todayMonth, todayDay] = todayIso.split("-").map(Number);
-  const targetUtc = Date.UTC(year, month - 1, day);
-  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
-  const oneDayMs = 24 * 60 * 60 * 1000;
-  return Math.round((todayUtc - targetUtc) / oneDayMs);
-};
-
-const isWithinPastDaysInclusive = (value, daysBack = 0) => {
-  if (daysBack === null) return true;
-  const offset = getUtcDayOffsetFromToday(value);
-  return offset !== null && offset >= 0 && offset <= Math.max(0, Number(daysBack) || 0);
-};
-
 export const resolveLatestInspectionRecordForRequestEntry = (
   inspectionRecords = [],
   requestEntry = null,
@@ -211,7 +185,7 @@ export const getQcUserUpdateRequestAvailability = (
   qc = {},
   { currentUserId = "" } = {},
 ) => {
-  const qcUserPastDaysLimit = getUpdateQcPastDaysLimit({
+  const updateDateWindow = getUpdateQcDateWindow({
     role: "qc",
     userId: currentUserId,
   });
@@ -253,11 +227,13 @@ export const getQcUserUpdateRequestAvailability = (
   if (
     !requestDateIso ||
     (!deadlineTime &&
-      !isWithinPastDaysInclusive(requestDateIso, qcUserPastDaysLimit))
+      updateDateWindow &&
+      (requestDateIso < updateDateWindow.minDate ||
+        requestDateIso > updateDateWindow.maxDate))
   ) {
     return {
       isAvailable: false,
-      reason: buildUpdateQcPastDaysMessage("qc", qcUserPastDaysLimit),
+      reason: requestDateIso ? updateDateWindow.message : "QC request date is invalid.",
       latestRequestEntry,
       latestInspectionRecord: null,
     };

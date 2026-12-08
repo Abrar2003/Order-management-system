@@ -1,7 +1,8 @@
 import { isAdminLikeRole, isManagerLikeRole, normalizeUserRole } from "../auth/permissions.js";
+import { getTodayISODate } from "./date.js";
 
 const MANAGER_ALLOWED_PAST_DAYS = 2;
-const QC_ALLOWED_PAST_DAYS = 1;
+const QC_ALLOWED_FUTURE_DAYS = 1;
 
 const UPDATE_QC_PAST_DAYS_OVERRIDE_BY_USER = Object.freeze({
   "6993ff47473290fa1cf76b65": 3,
@@ -32,36 +33,40 @@ const LABEL_EXEMPT_USERS = new Set(
 export const isLabelExemptUser = (userId = "") =>
   LABEL_EXEMPT_USERS.has(normalizeUserId(userId));
 
-export const getUpdateQcPastDaysLimit = ({
+const shiftIsoDate = (isoDate, days) => {
+  const date = new Date(isoDate);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+export const getUpdateQcDateWindow = ({
   role = "",
   userId = "",
+  todayIso = getTodayISODate(),
 } = {}) => {
   const normalizedUserId = normalizeUserId(userId);
   if (isLabelExemptUser(normalizedUserId)) {
     return null;
   }
 
+  const normalizedRole = normalizeUserRole(role);
+  const isManager = !isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole);
   const override = UPDATE_QC_PAST_DAYS_OVERRIDE_BY_USER[normalizedUserId];
-  if (Number.isInteger(override) && override >= 0) {
-    return override;
+  const hasOverride = Number.isInteger(override) && override >= 0;
+  if (normalizedRole === "qc" && !hasOverride) {
+    return {
+      minDate: todayIso,
+      maxDate: shiftIsoDate(todayIso, QC_ALLOWED_FUTURE_DAYS),
+      message: "QC can update QC only for today and tomorrow.",
+    };
   }
 
-  const normalizedRole = normalizeUserRole(role);
-  if (!isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole)) {
-    return MANAGER_ALLOWED_PAST_DAYS;
-  }
-  if (normalizedRole === "qc") return QC_ALLOWED_PAST_DAYS;
-  return 0;
-};
-
-export const buildUpdateQcPastDaysMessage = (role = "", daysBack = 0) => {
-  const normalizedRole = normalizeUserRole(role);
-  const actorLabel =
-    !isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole)
-      ? "Manager"
-      : "QC";
-  const safeDaysBack =
-    Number.isInteger(daysBack) && daysBack >= 0 ? daysBack : 0;
-  const dayLabel = safeDaysBack === 1 ? "day" : "days";
-  return `${actorLabel} can update QC only for today and previous ${safeDaysBack} ${dayLabel}.`;
+  const daysBack = hasOverride ? override : isManager ? MANAGER_ALLOWED_PAST_DAYS : 0;
+  const actorLabel = isManager ? "Manager" : "QC";
+  const dayLabel = daysBack === 1 ? "day" : "days";
+  return {
+    minDate: shiftIsoDate(todayIso, -daysBack),
+    maxDate: todayIso,
+    message: `${actorLabel} can update QC only for today and previous ${daysBack} ${dayLabel}.`,
+  };
 };

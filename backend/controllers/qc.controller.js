@@ -418,7 +418,7 @@ const QC_INSPECTION_STATUS_LABEL = Object.freeze({
 const SHIFT_FOR_LATER_WINDOW_MS = 96 * 60 * 60 * 1000;
 const CLOSED_ORDER_STATUSES = ["Shipped", "Cancelled"];
 const MANAGER_ALLOWED_PAST_DAYS = 2;
-const QC_ALLOWED_PAST_DAYS = 1;
+const QC_ALLOWED_FUTURE_DAYS = 1;
 const STRICT_ADMIN_ROLE_KEYS = new Set(["admin", "super_admin"]);
 const isStrictAdminRoleKey = (role = "") =>
   STRICT_ADMIN_ROLE_KEYS.has(normalizeUserRoleKey(role));
@@ -865,21 +865,20 @@ const parseIsoDateToUtcDate = (isoDate) => {
   return parseDateOnly(isoDate);
 };
 
-const isIsoDateWithinPastDaysInclusive = (isoDate, daysBack = 0) => {
+const isIsoDateWithinDaysInclusive = (
+  isoDate,
+  { daysBack = 0, daysAhead = 0 },
+) => {
   const target = parseIsoDateToUtcDate(isoDate);
   if (!target) return false;
 
-  const todayUtc = toUtcDayStart(new Date());
+  const todayUtc = toUtcDayStart();
   if (!todayUtc) return false;
-  const minAllowedUtc = new Date(todayUtc);
-  minAllowedUtc.setUTCDate(
-    minAllowedUtc.getUTCDate() - Math.max(0, Number(daysBack) || 0),
-  );
-
-  return target >= minAllowedUtc && target <= todayUtc;
+  return target >= addUtcDays(todayUtc, -daysBack) &&
+    target <= addUtcDays(todayUtc, daysAhead);
 };
 
-const getUpdateQcPastDaysLimit = (role = "", userId = "") => {
+const getUpdateQcDateWindow = (role = "", userId = "") => {
   const normalizedUserId = String(userId || "").trim();
   if (isLabelExemptUser(normalizedUserId)) {
     return null;
@@ -887,31 +886,27 @@ const getUpdateQcPastDaysLimit = (role = "", userId = "") => {
 
   const override = UPDATE_QC_PAST_DAYS_OVERRIDE_BY_USER[normalizedUserId];
   if (Number.isInteger(override) && override >= 0) {
-    return override;
+    return { daysBack: override };
   }
 
   const normalizedRole = normalizeUserRoleKey(role);
   if (!isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole)) {
-    return MANAGER_ALLOWED_PAST_DAYS;
+    return { daysBack: MANAGER_ALLOWED_PAST_DAYS };
   }
-  if (normalizedRole === "qc") return QC_ALLOWED_PAST_DAYS;
-  return 0;
+  if (normalizedRole === "qc") return { daysAhead: QC_ALLOWED_FUTURE_DAYS };
+  return {};
 };
 
-const buildUpdateQcPastDaysMessage = (role = "", daysBack = 0) => {
+const buildUpdateQcDateWindowMessage = (role, { daysBack = 0, daysAhead = 0 }) => {
+  if (daysAhead) return "QC can update QC only for today and tomorrow.";
   const normalizedRole = normalizeUserRoleKey(role);
   const actorLabel =
     !isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole)
       ? "Manager"
       : "QC";
-  const safeDaysBack =
-    Number.isInteger(daysBack) && daysBack >= 0 ? daysBack : 0;
-  const dayLabel = safeDaysBack === 1 ? "day" : "days";
-  return `${actorLabel} can update QC only for today and previous ${safeDaysBack} ${dayLabel}`;
+  const dayLabel = daysBack === 1 ? "day" : "days";
+  return `${actorLabel} can update QC only for today and previous ${daysBack} ${dayLabel}`;
 };
-
-const buildQcUserUpdateDateMessage = (daysBack = QC_ALLOWED_PAST_DAYS) =>
-  buildUpdateQcPastDaysMessage("qc", daysBack);
 
 const formatDateDDMMYYYY = (value, fallback = "") =>
   formatDateOnlyDDMMYYYY(value, fallback);
@@ -2616,7 +2611,7 @@ const getQcUserLatestRequestAvailability = (
   inspectionRecords = [],
   { currentUserId = "", inspectionDate = "" } = {},
 ) => {
-  const qcUserPastDaysLimit = getUpdateQcPastDaysLimit("qc", currentUserId);
+  const updateDateWindow = getUpdateQcDateWindow("qc", currentUserId);
   const latestRequestEntry = resolveLatestRequestEntry(qcDoc?.request_history || []);
   if (!latestRequestEntry) {
     return {
@@ -2660,32 +2655,29 @@ const getQcUserLatestRequestAvailability = (
 
   if (
     !deadline &&
-    qcUserPastDaysLimit !== null &&
-    !isIsoDateWithinPastDaysInclusive(requestDateIso, qcUserPastDaysLimit)
+    updateDateWindow &&
+    !isIsoDateWithinDaysInclusive(requestDateIso, updateDateWindow)
   ) {
     return {
       isAvailable: false,
       latestRequestEntry,
       latestInspectionRecord: null,
-      reason: buildQcUserUpdateDateMessage(qcUserPastDaysLimit),
+      reason: buildUpdateQcDateWindowMessage("qc", updateDateWindow),
     };
   }
 
   const submittedInspectionDateIso = toISODateString(inspectionDate);
   if (
     inspectionDate &&
-    qcUserPastDaysLimit !== null &&
+    updateDateWindow &&
     (!submittedInspectionDateIso ||
-      !isIsoDateWithinPastDaysInclusive(
-        submittedInspectionDateIso,
-        qcUserPastDaysLimit,
-      ))
+      !isIsoDateWithinDaysInclusive(submittedInspectionDateIso, updateDateWindow))
   ) {
     return {
       isAvailable: false,
       latestRequestEntry,
       latestInspectionRecord: null,
-      reason: buildQcUserUpdateDateMessage(qcUserPastDaysLimit),
+      reason: buildUpdateQcDateWindowMessage("qc", updateDateWindow),
     };
   }
 
@@ -5089,10 +5081,9 @@ exports.alignQC = async (req, res) => {
 
     if (
       isStandardManager &&
-      !isIsoDateWithinPastDaysInclusive(
-        requestDateValue,
-        MANAGER_ALLOWED_PAST_DAYS,
-      )
+      !isIsoDateWithinDaysInclusive(requestDateValue, {
+        daysBack: MANAGER_ALLOWED_PAST_DAYS,
+      })
     ) {
       return res.status(403).json({
         message: "Manager can align QC only for today and previous 2 days",
@@ -5832,7 +5823,7 @@ const updateQC = async (req, res) => {
     const isQcUser = normalizedRole === "qc";
     const hasElevatedAccess = isAdmin || isManager;
     const currentUserId = String(req.user?._id || req.user?.id || "").trim();
-    const updateQcPastDaysLimit = getUpdateQcPastDaysLimit(
+    const updateDateWindow = getUpdateQcDateWindow(
       normalizedRole,
       currentUserId,
     );
@@ -6494,16 +6485,16 @@ const updateQC = async (req, res) => {
       }
       if (
         isManager &&
-        updateQcPastDaysLimit !== null &&
-        !isIsoDateWithinPastDaysInclusive(
+        updateDateWindow &&
+        !isIsoDateWithinDaysInclusive(
           normalizedLastInspectedDate,
-          updateQcPastDaysLimit,
+          updateDateWindow,
         )
       ) {
         return res.status(403).json({
-          message: buildUpdateQcPastDaysMessage(
+          message: buildUpdateQcDateWindowMessage(
             normalizedRole,
-            updateQcPastDaysLimit,
+            updateDateWindow,
           ),
         });
       }
@@ -7440,16 +7431,16 @@ const updateQC = async (req, res) => {
       }
       if (
         isManager &&
-        updateQcPastDaysLimit !== null &&
-        !isIsoDateWithinPastDaysInclusive(
+        updateDateWindow &&
+        !isIsoDateWithinDaysInclusive(
           inspectionDateForRecord,
-          updateQcPastDaysLimit,
+          updateDateWindow,
         )
       ) {
         return res.status(403).json({
-          message: buildUpdateQcPastDaysMessage(
+          message: buildUpdateQcDateWindowMessage(
             normalizedRole,
-            updateQcPastDaysLimit,
+            updateDateWindow,
           ),
         });
       }
