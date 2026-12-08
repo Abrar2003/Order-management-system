@@ -102,6 +102,9 @@ const OrderItemCbm = ({ summary }) => {
         <div id={tooltipId} role="tooltip">
           {packing ? <>
             <div className="tooltip-title">{source} box sizes · {modeLabel[packing.mode]}</div>
+            {source === "Inspected" && <div className="tooltip-detail">
+              {packing.source_po ? `Source PO: ${packing.source_po}` : "Source PO unavailable"}
+            </div>}
             {packing.boxes.map((box, index) => (
               <div className="tooltip-entry" key={index}>
                 <div>{box.label}: {box.L} × {box.B} × {box.H} cm (L × B × H)</div>
@@ -130,12 +133,14 @@ const OrderItemCbm = ({ summary }) => {
   );
 };
 
+const getOrderLineTotalCbm = (order) => resolvePreferredCbm(
+  order?.cbm_summary?.total,
+  order?.total_po_cbm,
+  order?.top_po_cbm,
+);
+
 const renderOrderCbmCell = (order) => {
-  const totalCbm = resolvePreferredCbm(
-    order?.cbm_summary?.total,
-    order?.total_po_cbm,
-    order?.top_po_cbm,
-  );
+  const totalCbm = getOrderLineTotalCbm(order);
   return (
     <div className="orders-cbm-cell">
       <OrderItemCbm summary={order?.cbm_summary} />
@@ -214,6 +219,7 @@ const Orders = () => {
   }, [itemCodeSortOrder, orders]);
 
   const primaryOrder = orders[0];
+  const totalPoCbm = orders.reduce((sum, order) => sum + getOrderLineTotalCbm(order), 0);
   const canOpenReferenceDocuments = primaryOrder?.order_id === orderId;
   const allOrdersCompletelyShipped =
     orders.length > 0 && orders.every((order) => isCompletelyShipped(order));
@@ -327,6 +333,9 @@ const Orders = () => {
               <span className="om-summary-chip">
                 ETD: {formatDateDDMMYYYY(primaryOrder?.ETD)}
               </span>
+              {primaryOrder && <span className="om-summary-chip">
+                Total PO CBM: {formatResolvedCbm(totalPoCbm)} m³
+              </span>}
             </div>
             {primaryOrder && (
               <div className="d-flex flex-wrap gap-2">

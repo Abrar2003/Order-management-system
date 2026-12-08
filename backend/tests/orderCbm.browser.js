@@ -22,6 +22,7 @@ const fixtures = [
 const orders = fixtures.map((itemDoc, index) => {
   const orderEntry = { status: "Pending", qc_record: { inspection_record: [] } };
   const summary = resolveOrderRowCbmSummaryWithStoredFallback({ itemDoc, quantity: 15, storedTotalCbm: 9, orderEntry, preferInspected: true });
+  if (itemDoc.code === "8824177") summary.packing.source_po = "117159";
   return { _id: `order-${index}`, order_id: "117160", brand: "Giga", vendor: "Boranada", ...orderEntry,
     quantity: 15, shipment: [], item: { item_code: itemDoc.code, description: "Packing CBM regression" },
     order_date: "2026-10-16", ETD: "2027-01-15", cbm_summary: summary, pending_cbm: summary.total };
@@ -66,6 +67,7 @@ const server = http.createServer((req, res) => {
       await page.setViewport({ width, height: 1000 });
       await page.goto(`${origin}/orders?order_id=117160`, { waitUntil: "networkidle0" });
       await page.waitForSelector(".orders-cbm-trigger");
+      assert.ok(await page.$$eval(".om-summary-chip", (chips) => chips.some((chip) => chip.textContent.trim() === "Total PO CBM: 29.54 m³")));
       for (const [code, display, tooltip] of [
         ["8824177", "Inspected", /0\.30182625 \+ 0\.267786 = 0\.56961225 m³ per item/],
         ["PIS", "PIS", /PIS box sizes/],
@@ -85,6 +87,7 @@ const server = http.createServer((req, res) => {
         await page.waitForFunction(() => getComputedStyle(document.querySelector(".custom-tooltip")).opacity === "1");
         assert.match(await page.$eval('[role="tooltip"]', (node) => node.textContent), tooltip);
         if (code === "8824177") {
+          assert.match(await page.$eval('[role="tooltip"]', (node) => node.textContent), /Source PO: 117159/);
           assert.match(await page.$eval('[role="tooltip"]', (node) => node.textContent), /135\.5 × 16\.5 × 135 cm/);
           assert.match(await page.$eval(selector, (button) => button.closest("td").textContent), /Total:\s*8\.54/);
           assert.equal(await page.$eval(selector, (button) => button.closest("td").nextElementSibling.textContent.trim()), "8.54");
@@ -97,6 +100,8 @@ const server = http.createServer((req, res) => {
           fs.mkdirSync(output, { recursive: true });
           await page.screenshot({ path: path.join(output, `packing-${width}.png`), fullPage: true });
         }
+        if (code === "PIS") assert.doesNotMatch(await page.$eval('[role="tooltip"]', (node) => node.textContent), /Source PO/);
+        if (code === "MASTER") assert.match(await page.$eval('[role="tooltip"]', (node) => node.textContent), /Source PO unavailable/);
         if (code === "CARTON") assert.doesNotMatch(await page.$eval('[role="tooltip"]', (node) => node.textContent), /50 × 50 × 50/);
         await page.mouse.move(0, 0);
         await page.waitForSelector('[role="tooltip"]', { hidden: true });

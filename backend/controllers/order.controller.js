@@ -13,6 +13,7 @@ const { eudrNeeded, applyShipmentWoodMetadata } = require("../helpers/shipmentEu
 const {
   appendItemUpdateHistory,
   getItemDescriptionCorrections,
+  getInspectedBoxSourceQcId,
   ITEM_DESCRIPTION_HISTORY_FIELDS,
 } = require("../helpers/itemUpdateHistory");
 const UploadLog = require("../models/uploadLog.model");
@@ -6889,6 +6890,10 @@ exports.getOrderById = async (req, res) => {
                 "code",
                 "cbm",
                 ITEM_DESCRIPTION_HISTORY_FIELDS,
+                "update_history.changed_fields",
+                "update_history.before.inspected_box_sizes",
+                "update_history.after.inspected_box_sizes",
+                "update_history.metadata.qc_id",
                 "inspected_item_sizes",
                 "inspected_item_LBH",
                 "inspected_item_top_LBH",
@@ -6920,6 +6925,16 @@ exports.getOrderById = async (req, res) => {
       ]),
     );
 
+    const sourceQcIdByItem = new Map([...itemMap].map(([code, item]) => [code, getInspectedBoxSourceQcId(item)]));
+    const sourceQcIds = [...new Set([...sourceQcIdByItem.values()].filter(Boolean))];
+    const sourceQcs = sourceQcIds.length > 0
+      ? await QC.find(applyDataAccessMatch({ _id: { $in: sourceQcIds } }, req.user, {
+          brandFields: ["order_meta.brand"],
+          vendorFields: ["order_meta.vendor"],
+        })).select("order_meta.order_id").lean()
+      : [];
+    const sourcePoByQcId = new Map(sourceQcs.map((qc) => [String(qc._id), qc.order_meta?.order_id]));
+
     const enrichedOrders = orders.map((orderRow) => {
       const itemCodeKey = normalizeLooseString(
         orderRow?.item?.item_code,
@@ -6933,6 +6948,9 @@ exports.getOrderById = async (req, res) => {
         orderEntry: orderRow,
         preferInspected: true,
       });
+      if (cbmSummary.packing?.source === "inspected_box") {
+        cbmSummary.packing.source_po = sourcePoByQcId.get(sourceQcIdByItem.get(itemCodeKey)) || null;
+      }
       const shippedCbm = (
         Array.isArray(orderRow?.shipment) ? orderRow.shipment : []
       ).reduce(

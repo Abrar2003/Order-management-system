@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
+const QC = require("../models/qc.model");
 const OrderEditLog = require("../models/orderEditLog.model");
 const { getOrderItemHistory } = require("../services/orderItemHistory.service");
 const { __test__: { applyOrderSnapshot } } = require("../services/itemSync");
@@ -64,27 +65,50 @@ test("the Orders response displays recorded item corrections and keeps the saved
 
 test("Orders CBM prefers Item inspected packing by availability and deducts shipments at the same rate", async (t) => {
   const pisBoxes = [{ remark: "box", L: 100, B: 100, H: 25 }];
+  const measuredBoxes = [{ remark: "box", L: 100, B: 100, H: 40 }];
+  const sizeAudit = (before, after, qcId) => ({
+    changed_fields: ["inspected_box_sizes"],
+    before: { inspected_box_sizes: before },
+    after: { inspected_box_sizes: after },
+    metadata: { qc_id: qcId },
+  });
+  const sourceAudit = sizeAudit([], measuredBoxes, ROW_ID);
   const rows = [
     order("A", "Cabinet", { status: "Pending", quantity: 10 }),
     order("A", "Cabinet", { status: "Partial Shipped", quantity: 10, shipment: [{ quantity: 4 }] }),
     order("B", "Chair", { status: "Inspection Done", quantity: 10, qc_record: { inspection_record: ["visit-1"] } }),
+    order("C", "Table", { status: "Pending", quantity: 10 }),
+    order("D", "Desk", { status: "Pending", quantity: 10 }),
   ];
   t.mock.method(Order, "find", () => asQuery(rows));
   t.mock.method(Item, "find", () => asQuery([
-    { code: "A", pis_box_sizes: pisBoxes, inspected_box_sizes: [{ remark: "box", L: 100, B: 100, H: 40 }] },
+    { code: "A", pis_box_sizes: pisBoxes, inspected_box_sizes: measuredBoxes, update_history: [
+      sourceAudit,
+      sizeAudit(measuredBoxes, [{ ...measuredBoxes[0], gross_weight: 3 }], OTHER_ID),
+    ] },
     { code: "B", pis_box_sizes: pisBoxes, inspected_box_sizes: [{ remark: "box", L: 100, B: 100, H: 0 }] },
+    { code: "C", inspected_box_sizes: pisBoxes, update_history: [sourceAudit, sizeAudit(measuredBoxes, pisBoxes)] },
+    { code: "D", inspected_box_sizes: pisBoxes, update_history: [sourceAudit] },
   ]));
+  t.mock.method(QC, "find", ({ $and: [query, scope] }) => {
+    assert.deepEqual(query._id.$in, [ROW_ID]);
+    assert.equal(scope["order_meta.brand"].test("Giga"), true);
+    assert.equal(scope["order_meta.brand"].test("By Boo"), false);
+    return asQuery([{ _id: ROW_ID, order_meta: { order_id: "SOURCE-PO" } }]);
+  });
   const res = response();
 
-  await orderController.getOrderById({ params: { id: "PO-1" }, user: admin }, res);
+  await orderController.getOrderById({ params: { id: "PO-1" }, user: { role: "user", brand_scope: "giga" } }, res);
 
   assert.equal(res.code, 200);
-  assert.deepEqual(res.body.map(({ cbm_summary: { source, per_item, total }, pending_cbm }) => (
-    { source, per_item, total, pending_cbm }
+  assert.deepEqual(res.body.map(({ cbm_summary: { source, per_item, total, packing }, pending_cbm }) => (
+    { source, per_item, total, pending_cbm, sourcePo: packing?.source_po }
   )), [
-    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 4 },
-    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 2.4 },
-    { source: "pis_box", per_item: 0.25, total: 2.5, pending_cbm: 2.5 },
+    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 4, sourcePo: "SOURCE-PO" },
+    { source: "inspected_box", per_item: 0.4, total: 4, pending_cbm: 2.4, sourcePo: "SOURCE-PO" },
+    { source: "pis_box", per_item: 0.25, total: 2.5, pending_cbm: 2.5, sourcePo: undefined },
+    { source: "inspected_box", per_item: 0.25, total: 2.5, pending_cbm: 2.5, sourcePo: null },
+    { source: "inspected_box", per_item: 0.25, total: 2.5, pending_cbm: 2.5, sourcePo: null },
   ]);
 });
 

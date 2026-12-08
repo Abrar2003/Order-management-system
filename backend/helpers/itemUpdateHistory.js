@@ -214,10 +214,29 @@ const getItemDescriptionCorrections = (item, storedDescription) => {
   return [];
 };
 
+const boxDimensionsKey = (sizes) => Array.isArray(sizes)
+  ? JSON.stringify(sizes.map((box) => [Number(box?.L), Number(box?.B), Number(box?.H)]).sort())
+  : null;
+
+const getInspectedBoxSourceQcId = (item) => {
+  const change = item?.update_history?.findLast((entry) => (
+    entry.changed_fields?.includes("inspected_box_sizes") && (
+      !Array.isArray(entry.after?.inspected_box_sizes) ||
+      boxDimensionsKey(entry.before?.inspected_box_sizes) !== boxDimensionsKey(entry.after.inspected_box_sizes)
+    )
+  ));
+  const qcId = change?.metadata?.qc_id;
+  return mongoose.isObjectIdOrHexString(qcId) &&
+    boxDimensionsKey(change.after?.inspected_box_sizes) === boxDimensionsKey(item.inspected_box_sizes)
+    ? String(qcId)
+    : null;
+};
+
 module.exports = {
   ITEM_UPDATE_HISTORY_LIMIT,
   ITEM_DESCRIPTION_HISTORY_FIELDS,
   appendItemUpdateHistory,
   buildItemHistoryActor,
   getItemDescriptionCorrections,
+  getInspectedBoxSourceQcId,
 };
