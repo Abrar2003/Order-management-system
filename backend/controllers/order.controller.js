@@ -3077,16 +3077,26 @@ const buildEtdCalendarGroupKey = (orderEntry = {}) =>
 
 const buildEtdCalendarRows = (
   orderEntries = [],
-  { candidateGroupKeys = new Set(), range = null } = {},
+  { candidateGroupKeys = new Set(), range = null, itemMap = new Map() } = {},
 ) => {
   const groupedOrders = new Map();
+  const cbmByGroup = new Map();
 
   for (const orderEntry of orderEntries) {
     const groupKey = buildEtdCalendarGroupKey(orderEntry);
+    if (!candidateGroupKeys.has(groupKey)) continue;
+
+    const itemCode = normalizeLooseString(orderEntry?.item?.item_code).toLowerCase();
+    const cbmSummary = resolveOrderRowCbmSummaryWithStoredFallback({
+      itemDoc: itemMap.get(itemCode),
+      quantity: orderEntry?.quantity,
+      storedTotalCbm: orderEntry?.total_po_cbm,
+      preferInspected: true,
+    });
+    cbmByGroup.set(groupKey, (cbmByGroup.get(groupKey) || 0) + (cbmSummary.total || 0));
+
     const effectiveEtd = resolveEffectiveOrderEtdDate(orderEntry);
-    if (!groupKey || !candidateGroupKeys.has(groupKey) || !effectiveEtd) {
-      continue;
-    }
+    if (!effectiveEtd) continue;
 
     if (!groupedOrders.has(groupKey)) {
       groupedOrders.set(groupKey, {
@@ -3105,13 +3115,13 @@ const buildEtdCalendarRows = (
     groupedEntry.statuses.push(orderEntry?.status);
   }
 
-  return [...groupedOrders.values()]
+  return [...groupedOrders]
     .filter(
-      (entry) =>
+      ([, entry]) =>
         !range ||
         (entry.etd >= range.start && entry.etd < range.end),
     )
-    .map((entry) => ({
+    .map(([groupKey, entry]) => ({
       id: entry.id,
       order_id: entry.order_id,
       vendor: entry.vendor,
@@ -3119,6 +3129,7 @@ const buildEtdCalendarRows = (
       status: computeGroupedPoStatus(entry.statuses),
       brand: entry.brand,
       country: entry.country,
+      total_po_cbm: toRoundedCbmValue(cbmByGroup.get(groupKey)),
     }))
     .sort((left, right) =>
       left.etd.localeCompare(right.etd) ||
@@ -7257,11 +7268,26 @@ exports.getEtdCalendarOrders = async (req, res) => {
       order_id: { $in: candidateOrderIds },
     });
     const groupRows = await Order.find(groupMatch)
-      .select("_id order_id brand vendor ETD revised_ETD status")
+      .select("_id order_id brand vendor ETD revised_ETD status item.item_code quantity total_po_cbm")
       .lean();
+    const itemCodes = [...new Set(
+      groupRows.map((row) => normalizeLooseString(row?.item?.item_code)).filter(Boolean),
+    )];
+    const itemDocs = itemCodes.length > 0
+      ? await Item.find(applyDataAccessMatch({ code: { $in: itemCodes } }, req.user, {
+          brandFields: ["brand", "brand_name", "brands"],
+          vendorFields: ["vendors"],
+        }))
+          .select("code cbm inspected_item_sizes inspected_box_sizes inspected_box_mode pis_item_sizes pis_box_sizes pis_box_mode")
+          .lean()
+      : [];
+    const itemMap = new Map(
+      itemDocs.map((item) => [normalizeLooseString(item.code).toLowerCase(), item]),
+    );
     const data = buildEtdCalendarRows(groupRows, {
       candidateGroupKeys,
       range,
+      itemMap,
     });
 
     return res.status(200).json({ success: true, count: data.length, data });

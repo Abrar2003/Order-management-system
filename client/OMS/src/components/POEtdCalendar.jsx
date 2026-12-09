@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import HomeCalendar from "./HomeCalendar";
 import { getEtdCalendarOrders } from "../services/orders.service";
+import { formatCbm } from "../utils/cbm";
 import { formatDateDDMMYYYY } from "../utils/date";
 
 const STATUS_COLORS = Object.freeze({
@@ -85,6 +86,7 @@ const POEtdCalendar = ({ brand = "", country }) => {
           `Vendor: ${details?.vendor || "N/A"}`,
           `ETD: ${formatDateDDMMYYYY(details?.etd, "N/A")}`,
           `Status: ${details?.status || "N/A"}`,
+          `Total PO CBM: ${formatCbm(details?.total_po_cbm)} m³`,
           details?.brand ? `Brand: ${details.brand}` : "",
           details?.country ? `Country: ${details.country}` : "",
         ]
