@@ -62,6 +62,7 @@ const {
   calculateTotalPoCbm,
 } = require("../services/orderCbm.service");
 const {
+  getItemSizeCbm,
   resolveOrderRowCbmSummary,
   resolveOrderRowCbmSummaryWithStoredFallback,
   resolveShipmentRowCbm,
@@ -3213,6 +3214,27 @@ const comparePoBucketRows = (
   );
 };
 
+const getPoGroupKey = (order) =>
+  normalizeOrderKey(order?.order_id) || String(order?._id || "").trim();
+
+const calculateExportLineCbm = (item, quantity, summary) => {
+  if (summary.source === "inspected_box") return summary.total || 0;
+
+  const cbm = item?.cbm;
+  const inspected = [
+    cbm?.calculated_inspected_total,
+    cbm?.inspected_total,
+    cbm?.calculated_total,
+    cbm?.qc_total,
+  ].map(toPositiveCbmNumber).find(Boolean) || getItemSizeCbm(item?.inspected_item_sizes);
+  if (inspected > 0) return toRoundedCbmValue(inspected * quantity);
+  if (summary.source === "pis_box") return summary.total || 0;
+
+  const pis = toPositiveCbmNumber(cbm?.calculated_pis_total) ||
+    toPositiveCbmNumber(cbm?.total);
+  return pis > 0 ? toRoundedCbmValue(pis * quantity) : summary.total || 0;
+};
+
 const buildPoBucketDataset = async ({
   brand = "",
   vendor = "",
@@ -3227,6 +3249,7 @@ const buildPoBucketDataset = async ({
   etdRange = null,
   user = null,
   includeItemDetails = false,
+  exportOrderIds = null,
 } = {}) => {
   const selectedBucket = normalizePoBucket(poBucket);
   const countryMatch = await buildOrderCountryMatch(country);
@@ -3264,7 +3287,9 @@ const buildPoBucketDataset = async ({
     .lean();
 
   const normalizedItemFilter = normalizeFilterValue(itemCode);
-  let groupingOrders = sourceOrders;
+  let groupingOrders = exportOrderIds
+    ? sourceOrders.filter((orderEntry) => exportOrderIds.has(getPoGroupKey(orderEntry)))
+    : sourceOrders;
 
   if (normalizedItemFilter && sourceOrders.length > 0) {
     const visibleOrderIds = normalizeDistinctValues(
@@ -3393,10 +3418,7 @@ const buildPoBucketDataset = async ({
   const groupedOrders = new Map();
 
   for (const orderEntry of groupingOrders) {
-    const orderKey =
-      normalizeOrderKey(orderEntry?.order_id) ||
-      normalizeLooseString(orderEntry?.order_id) ||
-      String(orderEntry?._id || "").trim();
+    const orderKey = getPoGroupKey(orderEntry);
     if (!orderKey) continue;
 
     const populatedQcRecord =
@@ -3447,19 +3469,20 @@ const buildPoBucketDataset = async ({
     groupedEntry.total_pending_inspection_quantity +=
       lineProgress.pending_inspection_quantity;
     const itemCodeValue = normalizeLooseString(orderEntry?.item?.item_code);
+    const itemDoc = itemMap.get(itemCodeValue.toLowerCase()) || null;
+    const calculateLineCbm = (quantity) => {
+      if (!(quantity > 0)) return 0;
+      const summary = resolveOrderRowCbmSummary(itemDoc, quantity, null, { preferInspected: true });
+      return exportOrderIds ? calculateExportLineCbm(itemDoc, quantity, summary) : summary.total || 0;
+    };
+    const totalLineCbm = calculateLineCbm(lineProgress.order_quantity);
     groupedEntry.item_details?.push({
       item_code: itemCodeValue,
       description: normalizeLooseString(orderEntry?.item?.description),
       quantity: lineProgress.order_quantity,
       status: lineProgress.status,
+      ...(exportOrderIds ? { cbm: totalLineCbm } : {}),
     });
-    const itemDoc = itemMap.get(itemCodeValue.toLowerCase()) || null;
-    const calculateLineCbm = (quantity) => {
-      if (!(quantity > 0)) return 0;
-      const { total } = resolveOrderRowCbmSummary(itemDoc, quantity, null, { preferInspected: true });
-      return total || 0;
-    };
-    const totalLineCbm = calculateLineCbm(lineProgress.order_quantity);
     groupedEntry.total_cbm += totalLineCbm;
     const shippedCbm = (
       Array.isArray(orderEntry?.shipment) ? orderEntry.shipment : []
@@ -7406,7 +7429,56 @@ exports.getTodayEtdOrdersByBrand = async (req, res) => {
   }
 };
 
-exports.getOrdersByBrandAndStatus = async (req, res) => {
+const sendOrdersByBrandWorkbook = async (res, orders) => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Orders by Brand", {
+    views: [{ state: "frozen", ySplit: 1 }],
+  });
+  sheet.columns = [18, 12, 16, 17, 16, 16, 16].map((width) => ({ width }));
+
+  const styleHeading = (row, color) => {
+    row.font = { bold: true };
+    row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: color } };
+  };
+  styleHeading(sheet.addRow([
+    "Order ID", "Items", "Total CBM", "Pending CBM", "Order Date", "ETD", "Revised ETD",
+  ]), "FFEDE5D9");
+
+  for (const order of orders) {
+    const po = sheet.addRow([
+      order.order_id,
+      order.items,
+      order.total_cbm,
+      order.total_pending_cbm,
+      formatDateDDMMYYYY(order.order_date, "N/A"),
+      formatDateDDMMYYYY(order.ETD, "N/A"),
+      formatDateDDMMYYYY(order.revised_ETD, "N/A"),
+    ]);
+    styleHeading(po, "FFF5F0E8");
+    po.getCell(3).numFmt = "0.00####";
+    po.getCell(4).numFmt = "0.00####";
+
+    const heading = sheet.addRow(["Item Code", "Description", null, null, "Quantity", "Line CBM"]);
+    heading.font = { bold: true };
+    sheet.mergeCells(heading.number, 2, heading.number, 4);
+    for (const item of order.item_details) {
+      const row = sheet.addRow([
+        item.item_code || "N/A", item.description || "N/A", null, null, item.quantity, item.cbm || "N/A",
+      ]);
+      sheet.mergeCells(row.number, 2, row.number, 4);
+      row.getCell(1).alignment = { indent: 1 };
+      row.getCell(2).alignment = { wrapText: true };
+      row.getCell(6).numFmt = "0.00####";
+    }
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", 'attachment; filename="orders-by-brand.xlsx"');
+  return res.status(200).send(buffer);
+};
+
+const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null) => {
   try {
     const normalizeFilterValue = (value) => {
       if (value === undefined || value === null) return null;
@@ -7497,6 +7569,7 @@ exports.getOrdersByBrandAndStatus = async (req, res) => {
       sortOrder,
       user: req.user,
       includeItemDetails: true,
+      exportOrderIds,
     });
 
     const orders = dataset.rows.filter((row) => {
@@ -7541,6 +7614,18 @@ exports.getOrdersByBrandAndStatus = async (req, res) => {
 
       return true;
     });
+
+    if (exportOrderIds) {
+      const ordersById = new Map(orders.map((order) => [normalizeOrderKey(order.order_id), order]));
+      const selectedOrders = [...exportOrderIds].map((orderId) => ordersById.get(orderId));
+      if (selectedOrders.some((order) => !order)) {
+        return res.status(409).json({
+          message: "Some selected orders are no longer in this list.",
+        });
+      }
+      return await sendOrdersByBrandWorkbook(res, selectedOrders);
+    }
+
     const totalCbm = toRoundedCbmValue(
       orders.reduce((sum, row) => {
         const rowCbm =
@@ -7565,13 +7650,27 @@ exports.getOrdersByBrandAndStatus = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Get Orders Error:", error);
+    const message = exportOrderIds ? "Failed to export selected orders" : "Failed to fetch orders";
+    console.error(message, error);
     res.status(500).json({
       success: false,
-      message: "Failed to fetch orders",
+      message,
       error: error.message,
     });
   }
+};
+
+exports.getOrdersByBrandAndStatus = (req, res) =>
+  respondWithOrdersByBrandAndStatus(req, res);
+
+exports.exportOrdersByBrandAndStatus = (req, res) => {
+  const orderIds = req.body?.order_ids;
+  if (!Array.isArray(orderIds) || orderIds.length === 0 ||
+      orderIds.some((id) => typeof id !== "string" || !id.trim())) {
+    return res.status(400).json({ message: "Select at least one order to export." });
+  }
+
+  return respondWithOrdersByBrandAndStatus(req, res, new Set(orderIds.map(normalizeOrderKey)));
 };
 
 exports.getOrdersByFiltersDb = async (req, res) => {

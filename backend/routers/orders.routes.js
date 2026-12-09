@@ -39,6 +39,7 @@ const {
   getEtdCalendarOrders,
   getTodayEtdOrdersByBrand,
   getOrdersByBrandAndStatus,
+  exportOrdersByBrandAndStatus,
   getOrderSummary,
   getPackedGoods,
   getAllPackedGoods,
@@ -188,6 +189,15 @@ router.get(
   requirePermission("orders", "view"),
   cacheRoute("orders", SHORT_CACHE_TTL),
   getOrdersByBrandAndStatus,
+);
+router.post(
+  "/brand/:brand/vendor/:vendor/status/:status/export",
+  authenticate,
+  requirePermission("orders", "export"),
+  securityLog("export_excel", "orders_by_brand", {
+    metadata: (req) => ({ filters: req.params, orderIds: req.body?.order_ids }),
+  }),
+  exportOrdersByBrandAndStatus,
 );
 
 // get orders with optional filters via query params

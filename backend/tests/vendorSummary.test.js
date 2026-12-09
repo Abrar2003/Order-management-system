@@ -1,11 +1,13 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const ExcelJS = require("exceljs");
 
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
 const QC = require("../models/qc.model");
 const Vendor = require("../models/vendor.model");
 const {
+  exportOrdersByBrandAndStatus,
   getEtdCalendarOrders,
   getOrdersByBrandAndStatus,
   getTodayEtdOrdersByBrand,
@@ -22,6 +24,7 @@ const asQuery = (value) => ({
 const response = () => ({
   statusCode: 200,
   body: null,
+  headers: {},
   status(statusCode) {
     this.statusCode = statusCode;
     return this;
@@ -29,6 +32,13 @@ const response = () => ({
   json(body) {
     this.body = body;
     return this;
+  },
+  send(body) {
+    this.body = body;
+    return this;
+  },
+  setHeader(name, value) {
+    this.headers[name] = value;
   },
 });
 
@@ -172,4 +182,70 @@ test("packed order filter excludes partially shipped POs", async (t) => {
   assert.deepEqual(res.body.data[0].item_details, [
     { item_code: "ITEM-1", description: "Dining chair", quantity: 10, status: "Inspection Done" },
   ]);
+});
+
+test("brand export groups selected POs and prioritizes inspected line CBM over PIS", async (t) => {
+  const line = (order_id, code, fields = {}) => ({
+    order_id,
+    brand: "Brand",
+    vendor: "Vendor",
+    quantity: 10,
+    order_date: "2026-12-04",
+    ETD: "2027-02-03",
+    item: { item_code: code, description: `Description for ${code}` },
+    ...fields,
+  });
+  t.mock.method(Order, "find", () => asQuery([
+    line("0001", "INSPECTED", { shipment: [{ quantity: 2 }] }),
+    line("0001", "PIS"),
+    line("0001", "LEGACY"),
+    line("0002", "UNKNOWN"),
+    line("0003", "UNSELECTED"),
+    line("0004", "SHIPPED", { shipment: [{ quantity: 10 }] }),
+  ]));
+  const box = (H) => [{ remark: "box", L: 100, B: 100, H }];
+  t.mock.method(Item, "find", () => asQuery([
+    { code: "INSPECTED", inspected_box_sizes: box(50), pis_box_sizes: box(25) },
+    { code: "PIS", cbm: { calculated_inspected_total: "0" }, pis_box_sizes: box(25) },
+    { code: "LEGACY", cbm: { inspected_total: "0.2" }, pis_box_sizes: box(10) },
+  ]));
+
+  const req = {
+    params: { brand: "Brand", vendor: "Vendor", status: "all" },
+    query: {},
+    body: { order_ids: ["0002", "0001"] },
+    user: { role: "admin", allowed_brands: [], allowed_vendors: ["all"] },
+  };
+  const res = response();
+  await exportOrdersByBrandAndStatus(req, res);
+  assert.equal(res.statusCode, 200);
+  assert.match(res.headers["Content-Disposition"], /orders-by-brand\.xlsx/);
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(res.body);
+  const sheet = workbook.getWorksheet("Orders by Brand");
+  assert.deepEqual(sheet.getColumn(1).values.slice(1), [
+    "Order ID", "0002", "Item Code", "UNKNOWN", "0001", "Item Code", "INSPECTED", "PIS", "LEGACY",
+  ]);
+  assert.equal(sheet.getCell("F3").value, "Line CBM");
+  assert.equal(sheet.getCell("F4").value, "N/A");
+  assert.equal(sheet.getCell("C5").value, 9.5);
+  assert.equal(sheet.getCell("D5").value, 8.5);
+  assert.equal(sheet.getCell("E5").value, "04/12/2026");
+  assert.equal(sheet.getCell("F5").value, "03/02/2027");
+  assert.equal(sheet.getCell("B7").value, "Description for INSPECTED");
+  assert.equal(sheet.getCell("E7").value, 10);
+  assert.deepEqual(["F7", "F8", "F9"].map((cell) => sheet.getCell(cell).value), [5, 2.5, 2]);
+
+  const empty = response();
+  await exportOrdersByBrandAndStatus({ ...req, body: { order_ids: [] } }, empty);
+  assert.equal(empty.statusCode, 400);
+
+  const outsideFilter = response();
+  await exportOrdersByBrandAndStatus({
+    ...req,
+    params: { ...req.params, status: "pending" },
+    body: { order_ids: ["0002", "0004"] },
+  }, outsideFilter);
+  assert.equal(outsideFilter.statusCode, 409);
 });

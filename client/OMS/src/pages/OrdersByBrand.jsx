@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import axios from "../api/axios";
+import { usePermissions } from "../auth/PermissionContext";
 import Navbar from "../components/Navbar";
 import OrderEtdWithHistory from "../components/OrderEtdWithHistory";
 import SortHeaderButton from "../components/SortHeaderButton";
@@ -42,6 +43,10 @@ const calculateOrdersTotalCbm = (orders = []) =>
 
 const OrdersByBrand = () => {
   const { brand, vendor, status } = useParams();
+  const { hasPermission } = usePermissions();
+  const canExport = hasPermission("orders", "export");
+  const effectiveStatus = status ?? "all";
+  const ordersPath = `/orders/brand/${encodeURIComponent(brand)}/vendor/${encodeURIComponent(vendor)}/status/${encodeURIComponent(effectiveStatus)}`;
   const [searchParams, setSearchParams] = useSearchParams();
   useRememberSearchParams(searchParams, setSearchParams, "orders-by-brand");
   const initialSortBy = parseSortBy(searchParams.get("sort_by"));
@@ -59,6 +64,51 @@ const OrdersByBrand = () => {
   const [sortBy, setSortBy] = useState(initialSortBy);
   const [sortOrder, setSortOrder] = useState(initialSortOrder);
   const [syncedQuery, setSyncedQuery] = useState(null);
+  const [exportSelection, setExportSelection] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+
+  const selectedIds = exportSelection?.path === ordersPath ? exportSelection.ids : null;
+  const isSelecting = canExport && selectedIds !== null;
+  const selectedOrderIds = isSelecting
+    ? orders.filter((order) => selectedIds.has(order.order_id)).map((order) => order.order_id)
+    : [];
+
+  const toggleOrderSelection = (orderId) => {
+    const ids = new Set(selectedIds);
+    if (ids.has(orderId)) ids.delete(orderId);
+    else ids.add(orderId);
+    setExportSelection({ path: ordersPath, ids });
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    setExportError("");
+    try {
+      const { data } = await axios.post(
+        `${ordersPath}/export`,
+        { order_ids: selectedOrderIds },
+        { responseType: "blob" },
+      );
+      const url = URL.createObjectURL(data);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "orders-by-brand.xlsx";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setExportSelection(null);
+    } catch (err) {
+      setExportError(
+        err.response?.status === 409
+          ? "Some selected orders are no longer in this list. Refresh and select them again."
+          : "Failed to export selected orders.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleSortColumn = (column, defaultDirection = "asc") => {
     if (sortBy === column) {
@@ -70,15 +120,15 @@ const OrdersByBrand = () => {
   };
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchOrders = async () => {
       try {
         setLoading(true);
         setError("");
-        const effectiveStatus = status ?? "all";
-
         const res = await axios.get(
-          `/orders/brand/${brand}/vendor/${vendor}/status/${effectiveStatus}`,
+          ordersPath,
           {
+            signal: controller.signal,
             params: {
               isDelayed: effectiveStatus === "delayed" ? "true" : "false",
               sort_by: sortBy,
@@ -86,6 +136,7 @@ const OrdersByBrand = () => {
             },
           },
         );
+        if (controller.signal.aborted) return;
         const responseOrders = Array.isArray(res.data?.data) ? res.data.data : [];
         const responseSummary = res.data?.summary || {};
         const totalCbm =
@@ -100,17 +151,19 @@ const OrdersByBrand = () => {
           total_po_cbm: totalCbm,
         });
       } catch (err) {
+        if (controller.signal.aborted) return;
         console.error(err);
         setOrders([]);
         setSummary(EMPTY_SUMMARY);
         setError("Failed to fetch orders");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     fetchOrders();
-  }, [brand, vendor, status, sortBy, sortOrder]);
+    return () => controller.abort();
+  }, [effectiveStatus, ordersPath, sortBy, sortOrder]);
 
   useEffect(() => {
     const currentQuery = searchParams.toString();
@@ -160,15 +213,52 @@ const OrdersByBrand = () => {
         </div>
 
         {error && <div className="alert alert-danger">{error}</div>}
+        {isSelecting && exportError && <div className="alert alert-danger" role="alert">{exportError}</div>}
 
         <div className="card om-card mb-3">
-          <div className="card-body d-flex flex-wrap gap-2">
+          <div className="card-body d-flex flex-wrap align-items-center gap-2">
             <span className="om-summary-chip">Brand: {brand}</span>
             <span className="om-summary-chip">Vendor: {vendor}</span>
             <span className="om-summary-chip">Status: {status ?? "all"}</span>
             <span className="om-summary-chip">
               Total CBM: {formatCbm(summary.total_cbm)}
             </span>
+            {canExport && (
+              <div className="d-flex flex-wrap gap-2 ms-auto">
+                {isSelecting ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary btn-sm"
+                      disabled={exporting}
+                      onClick={() => setExportSelection(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={loading || exporting || selectedOrderIds.length === 0}
+                      onClick={handleExport}
+                    >
+                      {exporting ? "Exporting…" : `Export selected (${selectedOrderIds.length})`}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline-primary btn-sm"
+                    disabled={loading || exporting || orders.length === 0}
+                    onClick={() => {
+                      setExportError("");
+                      setExportSelection({ path: ordersPath, ids: new Set() });
+                    }}
+                  >
+                    Export
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -182,7 +272,9 @@ const OrdersByBrand = () => {
                   <thead className="table-primary">
                     <tr>
                       <th scope="col" className="px-1" style={{ width: "3rem" }}>
-                        <span className="visually-hidden">Item details</span>
+                        <span className="visually-hidden">
+                          {isSelecting ? "Select orders to export" : "Item details"}
+                        </span>
                       </th>
                       <th>
                         <SortHeaderButton
@@ -233,29 +325,40 @@ const OrdersByBrand = () => {
 
                     {orders.map((order) => {
                       const orderKey = order._id || order.order_id;
-                      const isExpanded = expandedOrderId === orderKey;
+                      const isExpanded = !isSelecting && expandedOrderId === orderKey;
                       const detailsId = `order-items-${encodeURIComponent(orderKey)}`;
 
                       return (
                         <Fragment key={orderKey}>
                           <tr
-                            className="table-clickable"
-                            onClick={() => navigate(`/orders?order_id=${order.order_id}`)}
+                            className={isSelecting ? undefined : "table-clickable"}
+                            onClick={isSelecting ? undefined : () => navigate(`/orders?order_id=${order.order_id}`)}
                           >
                             <td className="text-center px-1">
-                              <button
-                                type="button"
-                                className="btn btn-outline-secondary btn-sm px-2 py-1"
-                                aria-label={`Item details for order ${order.order_id}`}
-                                aria-expanded={isExpanded}
-                                aria-controls={isExpanded ? detailsId : undefined}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  setExpandedOrderId(isExpanded ? null : orderKey);
-                                }}
-                              >
-                                <span aria-hidden="true">{isExpanded ? "−" : "+"}</span>
-                              </button>
+                              {isSelecting ? (
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input m-0"
+                                  aria-label={`Select order ${order.order_id}`}
+                                  checked={selectedIds.has(order.order_id)}
+                                  disabled={exporting}
+                                  onChange={() => toggleOrderSelection(order.order_id)}
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline-secondary btn-sm px-2 py-1"
+                                  aria-label={`Item details for order ${order.order_id}`}
+                                  aria-expanded={isExpanded}
+                                  aria-controls={isExpanded ? detailsId : undefined}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setExpandedOrderId(isExpanded ? null : orderKey);
+                                  }}
+                                >
+                                  <span aria-hidden="true">{isExpanded ? "−" : "+"}</span>
+                                </button>
+                              )}
                             </td>
                             <td>{order.order_id}</td>
                             <td>{order.items}</td>
