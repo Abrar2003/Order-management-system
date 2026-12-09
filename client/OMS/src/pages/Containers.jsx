@@ -391,6 +391,7 @@ const Containers = () => {
       sortClientRows(rows, {
         sortBy,
         sortOrder,
+        blankLast: sortBy === "shippingEtd",
         getSortValue: (row, column) => {
           if (column === "container") return row?.container;
           if (column === "brand") return row?.brand;

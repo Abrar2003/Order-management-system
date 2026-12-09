@@ -28,7 +28,11 @@ const normalizeComparableSortValue = (value) => {
   return String(value).trim();
 };
 
-export const compareClientSortValues = (leftValue, rightValue) => {
+export const compareClientSortValues = (
+  leftValue,
+  rightValue,
+  { directionMultiplier = 1, blankLast = false } = {},
+) => {
   const normalizedLeft = normalizeComparableSortValue(leftValue);
   const normalizedRight = normalizeComparableSortValue(rightValue);
   const leftIsBlank =
@@ -39,17 +43,18 @@ export const compareClientSortValues = (leftValue, rightValue) => {
     || (typeof normalizedRight === "string" && !normalizedRight.trim());
 
   if (leftIsBlank && rightIsBlank) return 0;
-  if (leftIsBlank) return 1;
-  if (rightIsBlank) return -1;
+  const blankDirection = blankLast ? 1 : directionMultiplier;
+  if (leftIsBlank) return blankDirection;
+  if (rightIsBlank) return -blankDirection;
 
   if (
     typeof normalizedLeft === "number"
     && typeof normalizedRight === "number"
   ) {
-    return normalizedLeft - normalizedRight;
+    return (normalizedLeft - normalizedRight) * directionMultiplier;
   }
 
-  return sortCollator.compare(String(normalizedLeft), String(normalizedRight));
+  return sortCollator.compare(String(normalizedLeft), String(normalizedRight)) * directionMultiplier;
 };
 
 export const sortClientRows = (
@@ -58,6 +63,7 @@ export const sortClientRows = (
     sortBy = "",
     sortOrder = "asc",
     getSortValue,
+    blankLast = false,
   } = {},
 ) => {
   if (!Array.isArray(rows) || typeof getSortValue !== "function" || !sortBy) {
@@ -66,6 +72,7 @@ export const sortClientRows = (
 
   const directionMultiplier =
     normalizeClientSortDirection(sortOrder) === "desc" ? -1 : 1;
+  const compareOptions = { directionMultiplier, blankLast };
 
   return rows
     .map((row, index) => ({ row, index }))
@@ -74,7 +81,8 @@ export const sortClientRows = (
         compareClientSortValues(
           getSortValue(leftEntry.row, sortBy),
           getSortValue(rightEntry.row, sortBy),
-        ) * directionMultiplier;
+          compareOptions,
+        );
 
       if (comparedValue !== 0) return comparedValue;
       return leftEntry.index - rightEntry.index;
