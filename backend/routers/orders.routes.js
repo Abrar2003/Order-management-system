@@ -194,7 +194,7 @@ router.post(
   "/brand/:brand/vendor/:vendor/status/:status/export",
   authenticate,
   requirePermission("orders", "export"),
-  securityLog("export_excel", "orders_by_brand", {
+  securityLog("export_pdf", "orders_by_brand", {
     metadata: (req) => ({ filters: req.params, orderIds: req.body?.order_ids }),
   }),
   exportOrdersByBrandAndStatus,

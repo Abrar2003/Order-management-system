@@ -5,6 +5,7 @@ import { usePermissions } from "../auth/PermissionContext";
 import Navbar from "../components/Navbar";
 import OrderEtdWithHistory from "../components/OrderEtdWithHistory";
 import SortHeaderButton from "../components/SortHeaderButton";
+import { downloadPdfResponse } from "../services/pdfExport.service";
 import { formatDateDDMMYYYY } from "../utils/date";
 import { formatCbm, resolvePreferredCbm } from "../utils/cbm";
 import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
@@ -85,19 +86,12 @@ const OrdersByBrand = () => {
     setExporting(true);
     setExportError("");
     try {
-      const { data } = await axios.post(
+      const response = await axios.post(
         `${ordersPath}/export`,
         { order_ids: selectedOrderIds },
         { responseType: "blob" },
       );
-      const url = URL.createObjectURL(data);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "orders-by-brand.xlsx";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
+      downloadPdfResponse(response, "orders-by-brand.pdf");
       setExportSelection(null);
     } catch (err) {
       setExportError(
@@ -241,7 +235,7 @@ const OrdersByBrand = () => {
                       disabled={loading || exporting || selectedOrderIds.length === 0}
                       onClick={handleExport}
                     >
-                      {exporting ? "Exporting…" : `Export selected (${selectedOrderIds.length})`}
+                      {exporting ? "Exporting…" : `Download PDF (${selectedOrderIds.length})`}
                     </button>
                   </>
                 ) : (

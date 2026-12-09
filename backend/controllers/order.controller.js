@@ -77,6 +77,7 @@ const {
 } = require("../services/packedGoods.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
 const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
+const { buildOrdersByBrandReport } = require("../services/ordersByBrandReport");
 const { renderPdf } = require("../services/pdfRenderer");
 const {
   applyDataAccessMatch,
@@ -7429,55 +7430,6 @@ exports.getTodayEtdOrdersByBrand = async (req, res) => {
   }
 };
 
-const sendOrdersByBrandWorkbook = async (res, orders) => {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("Orders by Brand", {
-    views: [{ state: "frozen", ySplit: 1 }],
-  });
-  sheet.columns = [18, 12, 16, 17, 16, 16, 16].map((width) => ({ width }));
-
-  const styleHeading = (row, color) => {
-    row.font = { bold: true };
-    row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: color } };
-  };
-  styleHeading(sheet.addRow([
-    "Order ID", "Items", "Total CBM", "Pending CBM", "Order Date", "ETD", "Revised ETD",
-  ]), "FFEDE5D9");
-
-  for (const order of orders) {
-    const po = sheet.addRow([
-      order.order_id,
-      order.items,
-      order.total_cbm,
-      order.total_pending_cbm,
-      formatDateDDMMYYYY(order.order_date, "N/A"),
-      formatDateDDMMYYYY(order.ETD, "N/A"),
-      formatDateDDMMYYYY(order.revised_ETD, "N/A"),
-    ]);
-    styleHeading(po, "FFF5F0E8");
-    po.getCell(3).numFmt = "0.00####";
-    po.getCell(4).numFmt = "0.00####";
-
-    const heading = sheet.addRow(["Item Code", "Description", null, null, "Quantity", "Line CBM"]);
-    heading.font = { bold: true };
-    sheet.mergeCells(heading.number, 2, heading.number, 4);
-    for (const item of order.item_details) {
-      const row = sheet.addRow([
-        item.item_code || "N/A", item.description || "N/A", null, null, item.quantity, item.cbm || "N/A",
-      ]);
-      sheet.mergeCells(row.number, 2, row.number, 4);
-      row.getCell(1).alignment = { indent: 1 };
-      row.getCell(2).alignment = { wrapText: true };
-      row.getCell(6).numFmt = "0.00####";
-    }
-  }
-
-  const buffer = await workbook.xlsx.writeBuffer();
-  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-  res.setHeader("Content-Disposition", 'attachment; filename="orders-by-brand.xlsx"');
-  return res.status(200).send(buffer);
-};
-
 const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null) => {
   try {
     const normalizeFilterValue = (value) => {
@@ -7623,7 +7575,8 @@ const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null
           message: "Some selected orders are no longer in this list.",
         });
       }
-      return await sendOrdersByBrandWorkbook(res, selectedOrders);
+      const pdf = await renderPdf(buildOrdersByBrandReport(selectedOrders, { brand, vendor }));
+      return res.attachment("orders-by-brand.pdf").send(pdf);
     }
 
     const totalCbm = toRoundedCbmValue(

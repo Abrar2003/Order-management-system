@@ -1,11 +1,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const ExcelJS = require("exceljs");
+const { PDFParse } = require("pdf-parse");
 
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
 const QC = require("../models/qc.model");
 const Vendor = require("../models/vendor.model");
+const { closePdfRenderer } = require("../services/pdfRenderer");
 const {
   exportOrdersByBrandAndStatus,
   getEtdCalendarOrders,
@@ -37,8 +38,9 @@ const response = () => ({
     this.body = body;
     return this;
   },
-  setHeader(name, value) {
-    this.headers[name] = value;
+  attachment(filename) {
+    this.headers["Content-Disposition"] = `attachment; filename="${filename}"`;
+    return this;
   },
 });
 
@@ -184,7 +186,8 @@ test("packed order filter excludes partially shipped POs", async (t) => {
   ]);
 });
 
-test("brand export groups selected POs and prioritizes inspected line CBM over PIS", async (t) => {
+test("brand PDF groups selected POs and prioritizes inspected line CBM over PIS", async (t) => {
+  t.after(closePdfRenderer);
   const line = (order_id, code, fields = {}) => ({
     order_id,
     brand: "Brand",
@@ -219,23 +222,20 @@ test("brand export groups selected POs and prioritizes inspected line CBM over P
   const res = response();
   await exportOrdersByBrandAndStatus(req, res);
   assert.equal(res.statusCode, 200);
-  assert.match(res.headers["Content-Disposition"], /orders-by-brand\.xlsx/);
+  assert.match(res.headers["Content-Disposition"], /orders-by-brand\.pdf/);
+  assert.equal(res.body.subarray(0, 4).toString(), "%PDF");
 
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(res.body);
-  const sheet = workbook.getWorksheet("Orders by Brand");
-  assert.deepEqual(sheet.getColumn(1).values.slice(1), [
-    "Order ID", "0002", "Item Code", "UNKNOWN", "0001", "Item Code", "INSPECTED", "PIS", "LEGACY",
-  ]);
-  assert.equal(sheet.getCell("F3").value, "Line CBM");
-  assert.equal(sheet.getCell("F4").value, "N/A");
-  assert.equal(sheet.getCell("C5").value, 9.5);
-  assert.equal(sheet.getCell("D5").value, 8.5);
-  assert.equal(sheet.getCell("E5").value, "04/12/2026");
-  assert.equal(sheet.getCell("F5").value, "03/02/2027");
-  assert.equal(sheet.getCell("B7").value, "Description for INSPECTED");
-  assert.equal(sheet.getCell("E7").value, 10);
-  assert.deepEqual(["F7", "F8", "F9"].map((cell) => sheet.getCell(cell).value), [5, 2.5, 2]);
+  const parser = new PDFParse({ data: res.body });
+  t.after(() => parser.destroy());
+  const { text } = await parser.getText();
+  assert.match(text, /0002[\s\S]*UNKNOWN[\s\S]*0001[\s\S]*INSPECTED[\s\S]*PIS[\s\S]*LEGACY/);
+  assert.doesNotMatch(text, /UNSELECTED|SHIPPED|Current Status/);
+  assert.match(text, /0001\s+3\s+9\.50\s+8\.50\s+04\/12\/2026\s+03\/02\/2027/);
+  assert.match(text, /Item Code\s+Description\s+Quantity\s+Line CBM/);
+  assert.match(text, /Description for UNKNOWN\s+10\s+N\/A/);
+  assert.match(text, /Description for INSPECTED\s+10\s+5\.00/);
+  assert.match(text, /Description for PIS\s+10\s+2\.50/);
+  assert.match(text, /Description for LEGACY\s+10\s+2\.00/);
 
   const empty = response();
   await exportOrdersByBrandAndStatus({ ...req, body: { order_ids: [] } }, empty);
