@@ -2,7 +2,7 @@ const QC = require("../models/qc.model");
 const { getDropTestWaiver } = require("../helpers/dropTest");
 const { APP_DATE_TIMEZONE, parseDateOnly } = require("../helpers/dateOnly");
 
-const findDropTestWaiver = async (itemCode, inspectionDate = new Date()) => {
+const findDropTestWaiverSource = async (itemCode, inspectionDate = new Date()) => {
   const day = parseDateOnly(inspectionDate);
   if (!itemCode || !day) return null;
   // Two calendar months span at most 62 days. The helper applies the exact expiry in the app timezone.
@@ -22,9 +22,13 @@ const findDropTestWaiver = async (itemCode, inspectionDate = new Date()) => {
     } },
     { $sort: { "test_runs.completed_at": -1 } },
     { $limit: 1 },
-    { $project: { _id: 0, completed_at: "$test_runs.completed_at" } },
+    { $project: { run_id: "$test_runs._id", completed_at: "$test_runs.completed_at" } },
   ]);
-  return getDropTestWaiver(latest?.completed_at, inspectionDate);
+  const waiver = getDropTestWaiver(latest?.completed_at, inspectionDate);
+  return waiver ? { waiver, qcId: latest._id, runId: latest.run_id } : null;
 };
 
-module.exports = { findDropTestWaiver };
+const findDropTestWaiver = async (itemCode, inspectionDate) =>
+  (await findDropTestWaiverSource(itemCode, inspectionDate))?.waiver ?? null;
+
+module.exports = { findDropTestWaiver, findDropTestWaiverSource };

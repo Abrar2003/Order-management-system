@@ -10,9 +10,11 @@ const Inspection = require("../models/inspection.model");
 const Template = require("../models/tests.model");
 const Upload = require("../models/dropTestVideoUpload.model");
 const storage = require("../services/wasabiStorage.service");
-const controller = require("../controllers/tests.controller");
 
 test("direct evidence is resumed, attached once, and a pass covers the item on another PO", async (t) => {
+  t.mock.method(storage, "getSignedObjectUrl", async (_key, { download }) =>
+    `https://storage.example.test/${download ? "download" : "view"}`);
+  const controller = require("../controllers/tests.controller");
   const db = await replicaSet();
   t.after(db.close);
   await Upload.createIndexes();
@@ -68,6 +70,7 @@ test("direct evidence is resumed, attached once, and a pass covers the item on a
   };
   const before = await call(controller.getQcTests, second, otherUser);
   assert.equal(before.body.data.requirement.required, true);
+  assert.deepEqual(before.body.data.runs, []);
   const scope = { request_key: `date:${first.request_date}`, test_version: template.version };
   const meta = { ...scope, name: "drop.mp4", size, fingerprint: "a".repeat(64) };
   const tooBig = await call(controller.prepareDropTestVideo, first, user, { ...meta, size: 900_000_001 });
@@ -104,5 +107,25 @@ test("direct evidence is resumed, attached once, and a pass covers the item on a
   const after = await call(controller.getQcTests, second, otherUser);
   assert.equal(after.body.data.requirement.result, "pass");
   assert.equal(after.body.data.requirement.required, false);
-  assert.deepEqual(after.body.data.runs, []);
+  assert.equal(after.body.data.requirement.tests[0].completed, false);
+  assert.deepEqual(after.body.data.runs, [{
+    test_name: "Drop Test",
+    result: "pass",
+    completed_at: after.body.data.requirement.waiver.passed_on,
+    details_unavailable: true,
+    from_another_order: true,
+  }]);
+
+  const managerView = await call(controller.getQcTests, second, { ...otherUser, role: "manager" });
+  assert.equal(managerView.body.data.runs.length, 1);
+  const [priorRun] = managerView.body.data.runs;
+  assert.equal(priorRun._id, body.run_id);
+  assert.equal(priorRun.from_another_order, true);
+  assert.equal(priorRun.gross_packed_weight_kg, 20);
+  assert.equal(priorRun.videos[0].url, "https://storage.example.test/view");
+  assert.equal(priorRun.videos[0].download_url, "https://storage.example.test/download");
+
+  const original = await call(controller.getQcTests, first, user);
+  assert.equal(original.body.data.requirement.tests[0].completed, true);
+  assert.deepEqual(original.body.data.runs.map((run) => run._id), [body.run_id]);
 });

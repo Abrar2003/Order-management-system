@@ -4156,11 +4156,44 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                 {qcTests?.requirement?.required && <div className={`alert ${qcTests.requirement.missing_test_ids?.length ? "alert-warning" : "alert-success"}`}>{qcTests.requirement.missing_test_ids?.length ? "Required tests are pending; this inspection remains pending until each active test is submitted." : "Required tests are complete."}</div>}
                 <h6>Active tests</h6>
                 {(qcTests?.templates || []).map((template) => {
-                  const status = qcTests?.requirement?.tests?.find((entry) => entry.test_id === template._id);
-                  return <div className="border rounded p-3 mb-2 d-flex justify-content-between gap-3 align-items-center" key={template._id}><div><strong>{template.name}</strong> <span className="text-muted">v{template.version}</span><div className="small text-muted">{status?.completed ? "Completed for this request" : qcTests?.requirement?.required ? "Required for this request" : "Optional for this request"}</div></div><button className="btn btn-sm btn-primary" disabled={!canRunQcTests} onClick={() => { setActiveTestTemplate(template); setShowTestsModal(false); }}>{status?.completed ? "Retest" : "Run test"}</button></div>;
+                  const status = testRequirement?.tests?.find((entry) => entry.test_id === template._id);
+                  const coveredByWaiver = template.type === "drop" && Boolean(testRequirement?.waiver);
+                  const requestStatus = status?.completed ? "Completed for this request"
+                    : coveredByWaiver ? "Covered by a prior pass"
+                    : testRequirement?.required ? "Required for this request" : "Optional for this request";
+                  return (
+                    <div className="border rounded p-3 mb-2 d-flex justify-content-between gap-3 align-items-center" key={template._id}>
+                      <div>
+                        <strong>{template.name}</strong> <span className="text-muted">v{template.version}</span>
+                        <div className="small text-muted">{requestStatus}</div>
+                      </div>
+                      <button className="btn btn-sm btn-primary" disabled={!canRunQcTests} onClick={() => { setActiveTestTemplate(template); setShowTestsModal(false); }}>
+                        {status?.completed || coveredByWaiver ? "Retest" : "Run test"}
+                      </button>
+                    </div>
+                  );
                 })}
                 <h6 className="mt-4">Prior runs</h6>
-                {(qcTests?.runs || []).length === 0 ? <div className="text-secondary small">No test runs submitted.</div> : (qcTests?.runs || []).map((run) => <div className="border rounded p-3 mb-2" key={run._id}><div className="d-flex justify-content-between gap-2"><strong>{run.test_name} v{run.test_version}</strong><span className={`badge text-bg-${run.result === "pass" ? "success" : "danger"}`}>{String(run.result || "").toUpperCase()}</span></div><div className="small text-muted">{run.request_date || "Legacy request"} · {run.gross_packed_weight_kg} kg · Drops 1–5: {run.drops_1_to_5_mm} mm · Drop 6: {run.drop_6_mm} mm</div>{[...(run.images || []), ...(run.videos || [])].length > 0 && <div className="small mt-2">Evidence: {[...(run.images || []), ...(run.videos || [])].map((media) => <span className="me-2" key={media._id}><a href={media.url} target="_blank" rel="noreferrer">{media.original_name || "Open file"}</a>{media.download_url && <a className="ms-1" href={media.download_url}>Download</a>}</span>)}</div>}</div>)}
+                {!qcTests?.runs?.length ? (
+                  <div className="text-secondary small">No test runs submitted.</div>
+                ) : qcTests.runs.map((run) => {
+                  const evidence = [...(run.images || []), ...(run.videos || [])];
+                  return (
+                    <div className="border rounded p-3 mb-2" key={run._id || "drop-test-waiver"}>
+                      <div className="d-flex justify-content-between gap-2">
+                        <strong>{run.test_name}{run.test_version && ` v${run.test_version}`}</strong>
+                        <span className={`badge text-bg-${run.result === "pass" ? "success" : "danger"}`}>{String(run.result || "").toUpperCase()}</span>
+                      </div>
+                      {run.from_another_order && <div className="small text-muted">Passed {formatDateDDMMYYYY(testRequirement.waiver.passed_on)} on another PO</div>}
+                      {run.details_unavailable ? (
+                        <div className="small text-muted">Run details require access to the original QC record.</div>
+                      ) : (
+                        <div className="small text-muted">{run.request_date || "Legacy request"} · {run.gross_packed_weight_kg} kg · Drops 1–5: {run.drops_1_to_5_mm} mm · Drop 6: {run.drop_6_mm} mm</div>
+                      )}
+                      {evidence.length > 0 && <div className="small mt-2">Evidence: {evidence.map((media) => <span className="me-2" key={media._id}><a href={media.url} target="_blank" rel="noreferrer">{media.original_name || "Open file"}</a>{media.download_url && <a className="ms-1" href={media.download_url}>Download</a>}</span>)}</div>}
+                    </div>
+                  );
+                })}
               </div>
               <div className="modal-footer"><button type="button" className="btn btn-outline-secondary" onClick={() => setShowTestsModal(false)}>Close</button></div>
             </div>

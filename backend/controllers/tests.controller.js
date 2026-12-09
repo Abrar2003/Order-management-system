@@ -18,7 +18,7 @@ const {
 } = require("../helpers/dropTest");
 const { deriveOrderStatus } = require("../helpers/orderStatus");
 const { runTransactionalController } = require("../helpers/transactionalController");
-const { findDropTestWaiver } = require("../services/dropTestRequirement.service");
+const { findDropTestWaiver, findDropTestWaiverSource } = require("../services/dropTestRequirement.service");
 const { prepareVideoUpload, signVideoPart, completeVideoUpload } = require("../services/dropTestVideoUpload.service");
 const { applyDataAccessMatch } = require("../services/userDataAccess.service");
 const {
@@ -374,17 +374,32 @@ exports.getQcTests = async (req, res) => {
   try {
     const qc = await loadQc(req.params.qcId, req.user, true);
     if (!qc) return res.status(404).json({ message: "QC record not found" });
-    const [activeTests, claimPercentage, waiver] = await Promise.all([
+    const [activeTests, claimPercentage, waiverSource] = await Promise.all([
       Test.find({ is_active: true }).sort({ updatedAt: -1 }).lean(),
       getClaimPercentage(qc, req.user),
-      findDropTestWaiver(qc.item?.item_code),
+      findDropTestWaiverSource(qc.item?.item_code),
     ]);
+    const waiver = waiverSource?.waiver ?? null;
     const requirement = buildRequirementStatus({ qc, activeTests, claimPercentage, waiver });
+    const runs = await Promise.all((qc.test_runs || []).map(serializeRun));
+    if (waiverSource && objectId(waiverSource.qcId) !== objectId(qc)) {
+      const sourceQc = await loadQc(waiverSource.qcId, req.user, true);
+      const sourceRun = sourceQc?.test_runs.id(waiverSource.runId);
+      runs.unshift({
+        ...(sourceRun ? await serializeRun(sourceRun) : {
+          test_name: "Drop Test",
+          result: "pass",
+          completed_at: waiver.passed_on,
+          details_unavailable: true,
+        }),
+        from_another_order: true,
+      });
+    }
     return res.json({
       data: {
         requirement,
         templates: await Promise.all(activeTests.map(serializeTemplate)),
-        runs: await Promise.all((qc.test_runs || []).map(serializeRun)),
+        runs,
       },
     });
   } catch (error) {
