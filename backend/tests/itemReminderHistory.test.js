@@ -87,10 +87,12 @@ test("item reminder filters count matches before pagination and retain both tags
   }
 });
 
-test("item history keeps resolution details and restricts QC history and tags to assigned items", async (t) => {
+test("item details show archived PO status and scope reminder history by role", async (t) => {
   const orders = [
     order("ITEM.1", [resolvedQc, openAdmin], { order_id: "PO-1", qc_record: { inspector } }),
-    order("ITEM.1", [{ ...openAdmin, _id: "archived" }], { archived: true }),
+    order("ITEM.1", [{ ...openAdmin, _id: "archived" }], {
+      order_id: "PO-2", quantity: 40, archived: true, status: "Cancelled",
+    }),
   ];
   t.mock.method(Item, "findOne", () => ({ select() { return this; }, lean: async () => ({ code: "ITEM.1" }) }));
   t.mock.method(Order, "find", (match) => ({
@@ -114,6 +116,10 @@ test("item history keeps resolution details and restricts QC history and tags to
     const res = reply();
     await getItemDetails({ params: { itemCode: "ITEM.1" }, user }, res);
     assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data.orders.map(({ po, current_status }) => [po, current_status]), [
+      ["PO-1", "Pending"],
+      ["PO-2", "Archived"],
+    ]);
     assert.deepEqual(res.body.data.reminders.map(({ _id }) => _id), expected);
     if (expected.includes(resolvedQc._id)) {
       const closed = res.body.data.reminders.at(-1);

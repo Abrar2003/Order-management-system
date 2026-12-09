@@ -4273,7 +4273,9 @@ exports.getItemDetails = async (req, res) => {
             "",
         ).trim(),
         order_quantity: Math.max(0, toSafeNumber(order?.quantity, 0)),
-        current_status: deriveOrderStatus({ orderEntry: order }),
+        current_status: order?.archived
+          ? "Archived"
+          : deriveOrderStatus({ orderEntry: order }),
         inspection_count: inspectionRecords.length,
       };
     });
