@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Item = require("../models/item.model");
 const PisUpdateLog = require("../models/pisUpdateLog.model");
+const WoodSpecies = require("../models/woodSpecies.model");
 const { createItem, updateItem, updateItemPis } = require("../controllers/item.controller");
 
 const itemId = "507f1f77bcf86cd799439011";
@@ -56,4 +57,40 @@ test("PIS saves HS metadata on its own without a legacy ledger", async (t) => {
   assert.equal(res.code, 200);
   assert.equal(item.hs_code, "940360");
   assert.equal(item.timber_cft, 2);
+});
+
+test("PIS accepts the wood editor payload and preserves the original volume unit", async (t) => {
+  const speciesId = "507f1f77bcf86cd799439012";
+  const item = new Item({ _id: itemId, code: "TEST-WOOD", barcode_exempted: true });
+  t.mock.method(Item, "findOne", async () => item);
+  t.mock.method(item, "save", async () => item);
+  t.mock.method(PisUpdateLog, "create", async () => {});
+  t.mock.method(WoodSpecies, "countDocuments", async () => 1);
+
+  const volume = { value: "0.028316846592", unit: "m3" };
+  const req = { params: { id: itemId }, user: { role: "admin" } };
+  const saved = response();
+  await updateItemPis({
+    ...req,
+    body: {
+      hs_code: "9403 60",
+      finished_wood_volume: volume,
+      species_composition: [{ species: speciesId, share_bp: 10000 }],
+    },
+  }, saved);
+  assert.equal(saved.code, 200);
+  assert.deepEqual(saved.body.data.timber_volume_input, volume);
+  assert.equal(saved.body.data.timber_cft, 1);
+  assert.equal(saved.body.data.hs_code, "940360");
+  assert.equal(String(saved.body.data.species_composition[0].species), speciesId);
+
+  const cleared = response();
+  await updateItemPis({
+    ...req,
+    body: { hs_code: "", finished_wood_volume: { value: "0", unit: "m3" }, species_composition: [] },
+  }, cleared);
+  assert.equal(cleared.code, 200);
+  assert.equal(cleared.body.data.timber_cft, 0);
+  assert.equal(cleared.body.data.hs_code, "");
+  assert.deepEqual(cleared.body.data.species_composition, []);
 });

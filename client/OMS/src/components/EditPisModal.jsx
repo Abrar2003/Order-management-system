@@ -4,8 +4,10 @@ import useFormDraft from "../hooks/useFormDraft";
 import AdminRequiredFieldsWarning from "./AdminRequiredFieldsWarning";
 import MeasuredSizeSection from "./MeasuredSizeSection";
 import ProductImageThumbnail from "./ProductImageThumbnail";
+import ProductWoodFields from "./ProductWoodFields";
 import { getCountryOfOriginOptions } from "../constants/countryOfOrigin";
 import { formatDateDDMMYYYY } from "../utils/date";
+import { woodForm, woodPayload } from "../utils/woodMetadata";
 import {
   BOX_ENTRY_TYPES,
   BOX_PACKAGING_MODES,
@@ -312,8 +314,7 @@ const buildInitialForm = (item = {}, options = {}) => {
 
   return {
     country_of_origin: resolvedCountryOfOrigin,
-    timber_cft: item?.timber_cft == null ? "" : String(item.timber_cft),
-    hs_code:item?.hs_code||"",species_composition:item?.species_composition||[],
+    wood: woodForm(item),
     barcode_exempted: item?.barcode_exempted === true,
     kd: Boolean(item?.kd),
     mounting_file_needed: Boolean(item?.mounting_file_needed),
@@ -386,9 +387,15 @@ const EditPisModal = ({ item, onClose, onUpdated, updateSource = "" }) => {
   const editScopeLabel = isPisDiffUpdate ? "Master" : "PIS";
   const restoreDraftForm = (payload = {}) => {
     const defaults = buildInitialForm(item, { preferMaster: isMasterUpdate });
+    const { timber_cft: legacyTimberCft, ...draft } = payload;
+    const hasLegacyTimberEdit = legacyTimberCft !== undefined &&
+      String(legacyTimberCft) !== String(item?.timber_cft ?? "");
     setForm({
       ...defaults,
-      ...payload,
+      ...draft,
+      wood: draft.wood ?? (hasLegacyTimberEdit
+        ? { ...defaults.wood, value: legacyTimberCft, unit: "cft" }
+        : defaults.wood),
       kd: Boolean(payload.kd ?? defaults.kd),
       mounting_file_needed: Boolean(
         payload.mounting_file_needed ?? defaults.mounting_file_needed,
@@ -797,8 +804,10 @@ const EditPisModal = ({ item, onClose, onUpdated, updateSource = "" }) => {
         pis_box_mode: form.pis_box_mode,
         pis_item_sizes: pisItemPayload.value,
         pis_box_sizes: pisBoxPayload.value,
-        timber_cft: form.timber_cft, hs_code:form.hs_code,...(form.species_composition?.length?{species_composition:form.species_composition}:{}),
       };
+      if (!isMasterUpdate && JSON.stringify(form.wood) !== JSON.stringify(woodForm(item))) {
+        Object.assign(payload, woodPayload(form.wood));
+      }
       payload.country_of_origin = toText(form.country_of_origin);
       if (masterBarcode || allowMissingRequiredFields) {
         const barcode = masterBarcode;
@@ -928,19 +937,15 @@ const EditPisModal = ({ item, onClose, onUpdated, updateSource = "" }) => {
                   ))}
                 </select>
               </div>
-              <div className="col-md-4">
-                <label className="form-label" htmlFor="pis-timber-cft">Timber CFT per item (optional)</label>
-                <input
-                  id="pis-timber-cft"
-                  type="number"
-                  min="0"
-                  step="0.000001"
-                  className="form-control"
-                  value={form.timber_cft}
-                  onChange={(event) => updateField("timber_cft", event.target.value)}
-                  disabled={saving}
-                />
-              </div>
+              {!isMasterUpdate && (
+                <div className="col-12">
+                  <ProductWoodFields
+                    value={form.wood}
+                    onChange={(value) => updateField("wood", value)}
+                    disabled={saving}
+                  />
+                </div>
+              )}
               <div className="col-md-4">
                 <label className="form-label">K/D</label>
                 <div className="btn-group w-100" role="group" aria-label="K/D">
