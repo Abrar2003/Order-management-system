@@ -4347,6 +4347,7 @@ const getShipmentDataset = async ({
 const getContainerDataset = async ({
   brand,
   reportBrands = [],
+  includeItemDetails = false,
   vendor,
   container,
   checked_status,
@@ -4382,6 +4383,7 @@ const getContainerDataset = async ({
       shippingEtdSet: new Set(),
       shippingEtaSet: new Set(),
       itemKeySet: new Set(),
+      ...(includeItemDetails ? { item_details: [] } : {}),
       total_quantity: 0,
       total_cbm: 0,
       shipment_count: 0,
@@ -4422,6 +4424,13 @@ const getContainerDataset = async ({
       existingGroup.shipping_date = shippingDate;
     }
     if (itemKey) existingGroup.itemKeySet.add(itemKey);
+    existingGroup.item_details?.push({
+      shipment_id: row.shipment_id,
+      item_code: row.item_code,
+      description: row.description,
+      quantity: row.quantity,
+      status: row.status,
+    });
 
     groupedByContainer.set(containerKey, existingGroup);
   }
@@ -4454,6 +4463,7 @@ const getContainerDataset = async ({
         shipping_ETD: commonValue(group.shippingEtdSet),
         shipping_ETA: commonValue(group.shippingEtaSet),
         item_count: group.itemKeySet.size,
+        ...(includeItemDetails ? { item_details: group.item_details } : {}),
         shipment_count: shipmentCount,
         checked_count: checkedCount,
         checked_status: checkedStatus,
@@ -11047,6 +11057,7 @@ exports.getContainersDb = async (req, res) => {
     ]);
     const containerData = await getContainerDataset({
       brand: req.query.brand,
+      includeItemDetails: req.query.include_item_details === "true",
       vendor: req.query.vendor,
       container: req.query.container ?? req.query.container_number,
       checked_status: req.query.checked_status,

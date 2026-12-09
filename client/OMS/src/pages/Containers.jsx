@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
@@ -115,8 +115,10 @@ const Containers = () => {
     vendors: [],
     containers: [],
   });
-  const [sortBy, setSortBy] = useState("container");
+  const [sortBy, setSortBy] = useState("shippingEtd");
   const [sortOrder, setSortOrder] = useState("asc");
+  const [expandedContainer, setExpandedContainer] = useState(null);
+  const columnCount = canUpdateContainers ? 11 : 10;
   const [selectedContainer, setSelectedContainer] = useState(null);
   const [containerUpdate, setContainerUpdate] = useState({
     container: "",
@@ -162,6 +164,7 @@ const Containers = () => {
           checked_status: checkedStatusFilter,
           from_date: fromDateFilter,
           to_date: toDateFilter,
+          include_item_details: true,
         },
       });
 
@@ -393,7 +396,7 @@ const Containers = () => {
           if (column === "brand") return row?.brand;
           if (column === "vendor") return row?.vendor;
           if (column === "shippingDate") return new Date(row?.shipping_date || 0).getTime();
-          if (column === "shippingEtd") return new Date(row?.shipping_ETD || 0).getTime();
+          if (column === "shippingEtd") return row?.shipping_ETD;
           if (column === "shippingEta") return new Date(row?.shipping_ETA || 0).getTime();
           if (column === "checkedStatus") {
             return CHECKED_STATUS_SORT_ORDER[row?.checked_status] ?? 99;
@@ -639,6 +642,9 @@ const Containers = () => {
                 <table className="table table-striped table-hover align-middle om-table mb-0">
                   <thead className="table-primary">
                     <tr>
+                      <th scope="col" className="px-1" style={{ width: "3rem" }}>
+                        <span className="visually-hidden">Item details</span>
+                      </th>
                       <th>
                         <SortHeaderButton
                           label="Container"
@@ -719,47 +725,103 @@ const Containers = () => {
                   <tbody>
                     {sortedRows.length === 0 ? (
                       <tr>
-                        <td colSpan={canUpdateContainers ? "10" : "9"} className="text-center py-4">
+                        <td colSpan={columnCount} className="text-center py-4">
                           No containers found
                         </td>
                       </tr>
                     ) : (
-                      sortedRows.map((row) => (
-                        <tr
-                          key={row.container}
-                          className="table-clickable"
-                          onClick={() => handleOpenShipments(row.container)}
-                          title="Open shipments filtered by this container"
-                        >
-                          <td>{row.container || "N/A"}</td>
-                          <td>{row.brand || "N/A"}</td>
-                          <td>{row.vendor || "N/A"}</td>
-                          <td>{formatDateDDMMYYYY(row.shipping_date)}</td>
-                          <td>{formatDateDDMMYYYY(row.shipping_ETD)}</td>
-                          <td>{formatDateDDMMYYYY(row.shipping_ETA)}</td>
-                          <td>
-                            <span className={getCheckedStatusClassName(row.checked_status)}>
-                              {row.checked_status || "Checking Pending"}
-                            </span>
-                          </td>
-                          <td>{row.item_count ?? 0}</td>
-                          <td>{(Number(row.total_cbm) ?? 0).toFixed(2)}</td>
-                          {canUpdateContainers && (
-                            <td>
-                              <button
-                                type="button"
-                                className="btn btn-outline-primary btn-sm"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  handleOpenContainerUpdate(row);
-                                }}
-                              >
-                                Update Container
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      ))
+                      sortedRows.map((row) => {
+                        const isExpanded = expandedContainer === row.container;
+                        const detailsId = `container-items-${encodeURIComponent(row.container)}`;
+
+                        return (
+                          <Fragment key={row.container}>
+                            <tr
+                              className="table-clickable"
+                              onClick={() => handleOpenShipments(row.container)}
+                              title="Open shipments filtered by this container"
+                            >
+                              <td className="text-center px-1">
+                                <button
+                                  type="button"
+                                  className="btn btn-outline-secondary btn-sm px-2 py-1"
+                                  aria-label={`Item details for container ${row.container}`}
+                                  aria-expanded={isExpanded}
+                                  aria-controls={isExpanded ? detailsId : undefined}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setExpandedContainer(isExpanded ? null : row.container);
+                                  }}
+                                >
+                                  <span aria-hidden="true">{isExpanded ? "−" : "+"}</span>
+                                </button>
+                              </td>
+                              <td>{row.container || "N/A"}</td>
+                              <td>{row.brand || "N/A"}</td>
+                              <td>{row.vendor || "N/A"}</td>
+                              <td>{formatDateDDMMYYYY(row.shipping_date)}</td>
+                              <td>{formatDateDDMMYYYY(row.shipping_ETD)}</td>
+                              <td>{formatDateDDMMYYYY(row.shipping_ETA)}</td>
+                              <td>
+                                <span className={getCheckedStatusClassName(row.checked_status)}>
+                                  {row.checked_status || "Checking Pending"}
+                                </span>
+                              </td>
+                              <td>{row.item_count ?? 0}</td>
+                              <td>{(Number(row.total_cbm) ?? 0).toFixed(2)}</td>
+                              {canUpdateContainers && (
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline-primary btn-sm"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      handleOpenContainerUpdate(row);
+                                    }}
+                                  >
+                                    Update Container
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                            {isExpanded && (
+                              <tr id={detailsId}>
+                                <td colSpan={columnCount} className="p-3">
+                                  <table
+                                    className="table table-sm mb-0"
+                                    aria-label={`Items for container ${row.container}`}
+                                  >
+                                    <thead className="table-primary">
+                                      <tr>
+                                        <th scope="col">Item Code</th>
+                                        <th scope="col">Description</th>
+                                        <th scope="col">Shipped Quantity</th>
+                                        <th scope="col">Current Status</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {row.item_details?.length ? (
+                                        row.item_details.map((item) => (
+                                          <tr key={item.shipment_id}>
+                                            <td>{item.item_code || "N/A"}</td>
+                                            <td>{item.description || "N/A"}</td>
+                                            <td>{item.quantity}</td>
+                                            <td>{item.status}</td>
+                                          </tr>
+                                        ))
+                                      ) : (
+                                        <tr>
+                                          <td colSpan={4} className="text-center">No items found</td>
+                                        </tr>
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
