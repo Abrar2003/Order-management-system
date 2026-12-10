@@ -18,19 +18,19 @@ const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).for
 const vendor = { vendor_id: oid(), name: "Test vendor" };
 const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });
 
-const seedQc = async ({ requests = 1, links = [0], shipped = 0 } = {}) => {
+const seedQc = async ({ requests = 1, links = [0], shipped = 0, requestDate = today } = {}) => {
   const _id = oid();
   const orderId = oid();
   const orderMeta = { order_id: String(orderId), brand: "Giga", vendor };
   const item = { item_code: String(_id), description: "QC fixture" };
   const history = Array.from({ length: requests }, (_, index) => ({
-    _id: oid(), request_date: today, request_type: "FULL", quantity_requested: 10,
+    _id: oid(), request_date: requestDate, request_type: "FULL", quantity_requested: 10,
     inspector: index === requests - 1 ? assigned._id : previous._id,
     status: "open", createdBy: admin._id, createdAt: new Date(1000 + index * 2000),
   }));
   const inspections = links.map((index) => ({
     _id: oid(), qc: _id, request_history_id: history[index]._id, inspector: history[index].inspector,
-    inspection_date: today, requested_date: today, status: "pending", vendor_requested: 10,
+    inspection_date: requestDate, requested_date: requestDate, status: "pending", vendor_requested: 10,
     checked: 0, passed: 0, rejected: 0, labels_added: [], createdBy: admin._id,
   }));
   await Order.collection.insertOne({
@@ -39,9 +39,9 @@ const seedQc = async ({ requests = 1, links = [0], shipped = 0 } = {}) => {
     shipment: shipped > 0 ? [{ container: "QC-SHIPMENT", quantity: shipped }] : [],
   });
   await QC.collection.insertOne({
-    _id, order: orderId, order_meta: orderMeta, item, inspector: assigned._id, request_date: today,
+    _id, order: orderId, order_meta: orderMeta, item, inspector: assigned._id, request_date: requestDate,
     createdBy: admin._id,
-    request_type: "FULL", last_inspected_date: today, inspection_dates: [],
+    request_type: "FULL", last_inspected_date: requestDate, inspection_dates: [],
     quantities: { client_demand: 10, quantity_requested: 10, pending: 10 },
     request_history: history, inspection_record: inspections.map((entry) => entry._id),
   });
@@ -107,12 +107,19 @@ test("QC request identity and deletion on a disposable MongoDB replica set", asy
     assert.equal(inspection.goods_not_ready.reason, "Materials unavailable");
   });
 
-  await t.test("older QC update forms can save without a request ID", async () => {
-    const { qcId } = await seedQc();
+  await t.test("QC can open and save yesterday's request, including forms without a request ID", async () => {
+    const requestDay = new Date(`${today}T00:00:00Z`);
+    requestDay.setUTCDate(requestDay.getUTCDate() - 1);
+    const requestDate = requestDay.toISOString().slice(0, 10);
+    const { qcId } = await seedQc({ requestDate });
+    const detail = await read(qcId, assigned);
+    assert.equal(detail.statusCode, 200, detail.body?.message);
+    assert.equal(detail.body.data.current_request_actions.can_update, true);
     await Item.collection.insertOne({ code: String(qcId), barcode_exempted: true, brand: "Giga", vendors: [vendor] });
     const res = response();
     await updateQC({ params: { id: String(qcId) }, body: {
       remarks: "Saved from an older tab",
+      last_inspected_date: requestDate,
       qc_checked: 1,
       qc_passed: 0,
       qc_rejected: 0,

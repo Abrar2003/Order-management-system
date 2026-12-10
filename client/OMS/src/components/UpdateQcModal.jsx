@@ -853,12 +853,6 @@ const UpdateQcModal = ({
   const canManageLabels = isManagerLikeRole(normalizedRole);
   const isCurrentUserLabelExempt =
     isActualAdmin || isLabelExemptUser(currentUserId);
-  const todayIso = toISODateString(new Date());
-  const updateDateWindow = isManager || isQcUser
-    ? getUpdateQcDateWindow({ role: normalizedRole, userId: currentUserId, todayIso })
-    : null;
-
-
   const [form, setForm] = useState({
     inspector: "",
     qc_checked: "",
@@ -1090,6 +1084,17 @@ const UpdateQcModal = ({
   const qcBarcodeValidationLocked =
     requiresBarcodeValidation && !barcodeValidated;
   const latestRequestEntry = getCurrentQcRequest(qc);
+  const todayIso = toISODateString(new Date());
+  const updateDateWindow = isManager || isQcUser
+    ? getUpdateQcDateWindow({
+        role: normalizedRole,
+        userId: currentUserId,
+        todayIso,
+        requestDateIso: latestRequestEntry?.deadline
+          ? ""
+          : toISODateString(latestRequestEntry?.request_date || qc?.request_date),
+      })
+    : null;
   const latestInspectionRecord = latestRequestEntry
     ? resolveLatestInspectionRecordForRequestEntry(qc?.inspection_record, latestRequestEntry)
     : getLatestInspectionRecord(qc);
@@ -2813,7 +2818,11 @@ const UpdateQcModal = ({
       (lastInspectedDateIso < updateDateWindow.minDate ||
         lastInspectedDateIso > updateDateWindow.maxDate)
     ) {
-      setError(updateDateWindow.message);
+      setError(
+        updateDateWindow.usesRequestDate
+          ? "The inspection date must be the request date or the following day."
+          : updateDateWindow.message,
+      );
       return;
     }
 

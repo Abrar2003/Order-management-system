@@ -53,38 +53,46 @@ test("shift schemas preserve transfer compatibility", () => {
   );
 });
 
-test("QC request and submitted inspection dates must be today or tomorrow", (t) => {
+test("QC can update from the request date through the end of the next day in IST", (t) => {
   t.mock.timers.enable({
     apis: ["Date"],
-    now: new Date("2026-12-30T19:00:00.000Z"),
+    now: new Date("2026-12-08T18:29:59.999Z"),
   });
-  const today = "2026-12-31";
+  const request = {
+    _id: "request-1",
+    request_date: "2026-12-09",
+    inspector: "qc-user",
+    status: "open",
+  };
+  const qc = { request_history: [request] };
+  const options = { currentUserId: "qc-user" };
   const cases = [
-    ["2026-12-30", false],
-    [today, true],
-    ["2027-01-01", true],
-    ["2027-01-02", false],
+    ["2026-12-08T18:29:59.999Z", false],
+    ["2026-12-08T18:30:00.000Z", true],
+    ["2026-12-10T18:29:59.999Z", true],
+    ["2026-12-10T18:30:00.000Z", false],
   ];
 
-  for (const [date, expected] of cases) {
-    const request = { _id: "request-1", inspector: "qc-user", status: "open" };
-    const requestAvailability = __test__.getQcUserLatestRequestAvailability(
-      { request_history: [{ ...request, request_date: date }] },
-      [],
-      { currentUserId: "qc-user" },
-    );
-    const submissionAvailability = __test__.getQcUserLatestRequestAvailability(
-      { request_history: [{ ...request, request_date: today }] },
-      [],
-      { currentUserId: "qc-user", inspectionDate: date },
-    );
+  for (const [now, expected] of cases) {
+    t.mock.timers.setTime(Date.parse(now));
+    const availability = __test__.getQcUserLatestRequestAvailability(qc, [], options);
+    assert.equal(availability.isAvailable, expected, now);
+    if (!expected) assert.match(availability.reason, /request date and the following day/);
+  }
 
-    assert.equal(requestAvailability.isAvailable, expected, `Request date: ${date}`);
-    assert.equal(submissionAvailability.isAvailable, expected, `Inspection date: ${date}`);
-    if (!expected) {
-      assert.match(requestAvailability.reason, /only for today and tomorrow/);
-      assert.match(submissionAvailability.reason, /only for today and tomorrow/);
-    }
+  t.mock.timers.setTime(Date.parse("2026-12-10T09:00:00.000Z"));
+  for (const [inspectionDate, expected] of [
+    ["08/12/2026", false],
+    ["09/12/2026", true],
+    ["10/12/2026", true],
+    ["11/12/2026", false],
+  ]) {
+    const availability = __test__.getQcUserLatestRequestAvailability(
+      qc,
+      [],
+      { ...options, inspectionDate },
+    );
+    assert.equal(availability.isAvailable, expected, inspectionDate);
   }
 });
 

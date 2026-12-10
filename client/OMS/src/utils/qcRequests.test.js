@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { getTodayISODate } from "./date.js";
+import { getUpdateQcDateWindow } from "./qcUpdateAccess.js";
 import {
   getCurrentQcRequest,
   getQcUserUpdateRequestAvailability,
@@ -67,16 +68,16 @@ test("an inspected record is a QC rewrite", () => {
   assert.equal(availability.currentUpdateCount, 1);
 });
 
-test("QC actions are available only for today's and tomorrow's requests", (t) => {
+test("QC actions and form dates use the request date and the following IST day", (t) => {
   t.mock.timers.enable({
     apis: ["Date"],
     now: new Date("2026-12-30T19:00:00.000Z"),
   });
   const cases = [
-    ["2026-12-30", false],
+    ["2026-12-29", false],
+    ["2026-12-30", true],
     ["2026-12-31", true],
-    ["2027-01-01", true],
-    ["2027-01-02", false],
+    ["2027-01-01", false],
   ];
 
   for (const [requestDate, expected] of cases) {
@@ -86,8 +87,12 @@ test("QC actions are available only for today's and tomorrow's requests", (t) =>
     );
 
     assert.equal(availability.isAvailable, expected, requestDate);
-    if (!expected) assert.match(availability.reason, /only for today and tomorrow/);
+    if (!expected) assert.match(availability.reason, /request date and the following day/);
   }
+
+  const window = getUpdateQcDateWindow({ role: "qc", requestDateIso: "2026-12-31" });
+  assert.equal(window.minDate, "2026-12-31");
+  assert.equal(window.maxDate, "2027-01-01");
 });
 
 test("a shifted request uses its deadline instead of the old request date", () => {

@@ -418,7 +418,7 @@ const QC_INSPECTION_STATUS_LABEL = Object.freeze({
 const SHIFT_FOR_LATER_WINDOW_MS = 96 * 60 * 60 * 1000;
 const CLOSED_ORDER_STATUSES = ["Shipped", "Cancelled"];
 const MANAGER_ALLOWED_PAST_DAYS = 2;
-const QC_ALLOWED_FUTURE_DAYS = 1;
+const QC_UPDATE_GRACE_DAYS = 1;
 const STRICT_ADMIN_ROLE_KEYS = new Set(["admin", "super_admin"]);
 const isStrictAdminRoleKey = (role = "") =>
   STRICT_ADMIN_ROLE_KEYS.has(normalizeUserRoleKey(role));
@@ -868,14 +868,12 @@ const parseIsoDateToUtcDate = (isoDate) => {
 const isIsoDateWithinDaysInclusive = (
   isoDate,
   { daysBack = 0, daysAhead = 0 },
+  referenceDay = toUtcDayStart(),
 ) => {
   const target = parseIsoDateToUtcDate(isoDate);
-  if (!target) return false;
-
-  const todayUtc = toUtcDayStart();
-  if (!todayUtc) return false;
-  return target >= addUtcDays(todayUtc, -daysBack) &&
-    target <= addUtcDays(todayUtc, daysAhead);
+  if (!target || !referenceDay) return false;
+  return target >= addUtcDays(referenceDay, -daysBack) &&
+    target <= addUtcDays(referenceDay, daysAhead);
 };
 
 const getUpdateQcDateWindow = (role = "", userId = "") => {
@@ -893,11 +891,16 @@ const getUpdateQcDateWindow = (role = "", userId = "") => {
   if (!isAdminLikeRole(normalizedRole) && isManagerLikeRole(normalizedRole)) {
     return { daysBack: MANAGER_ALLOWED_PAST_DAYS };
   }
-  if (normalizedRole === "qc") return { daysAhead: QC_ALLOWED_FUTURE_DAYS };
+  if (normalizedRole === "qc") return { daysAhead: QC_UPDATE_GRACE_DAYS };
   return {};
 };
 
-const buildUpdateQcDateWindowMessage = (role, { daysBack = 0, daysAhead = 0 }) => {
+const buildUpdateQcDateWindowMessage = (
+  role,
+  { daysBack = 0, daysAhead = 0 },
+  useRequestDate = false,
+) => {
+  if (useRequestDate) return "QC can update only on the request date and the following day.";
   if (daysAhead) return "QC can update QC only for today and tomorrow.";
   const normalizedRole = normalizeUserRoleKey(role);
   const actorLabel =
@@ -2653,16 +2656,22 @@ const getQcUserLatestRequestAvailability = (
     };
   }
 
+  const useRequestDate = !deadline && Boolean(updateDateWindow?.daysAhead);
+  const now = new Date();
+  const referenceDay = useRequestDate
+    ? parseIsoDateToUtcDate(requestDateIso)
+    : toUtcDayStart(now);
+  const dateToCheck = useRequestDate ? toISODateString(now) : requestDateIso;
   if (
     !deadline &&
     updateDateWindow &&
-    !isIsoDateWithinDaysInclusive(requestDateIso, updateDateWindow)
+    !isIsoDateWithinDaysInclusive(dateToCheck, updateDateWindow, referenceDay)
   ) {
     return {
       isAvailable: false,
       latestRequestEntry,
       latestInspectionRecord: null,
-      reason: buildUpdateQcDateWindowMessage("qc", updateDateWindow),
+      reason: buildUpdateQcDateWindowMessage("qc", updateDateWindow, useRequestDate),
     };
   }
 
@@ -2671,13 +2680,15 @@ const getQcUserLatestRequestAvailability = (
     inspectionDate &&
     updateDateWindow &&
     (!submittedInspectionDateIso ||
-      !isIsoDateWithinDaysInclusive(submittedInspectionDateIso, updateDateWindow))
+      !isIsoDateWithinDaysInclusive(submittedInspectionDateIso, updateDateWindow, referenceDay))
   ) {
     return {
       isAvailable: false,
       latestRequestEntry,
       latestInspectionRecord: null,
-      reason: buildUpdateQcDateWindowMessage("qc", updateDateWindow),
+      reason: useRequestDate
+        ? "The inspection date must be the request date or the following day."
+        : buildUpdateQcDateWindowMessage("qc", updateDateWindow),
     };
   }
 

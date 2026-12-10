@@ -185,10 +185,6 @@ export const getQcUserUpdateRequestAvailability = (
   qc = {},
   { currentUserId = "" } = {},
 ) => {
-  const updateDateWindow = getUpdateQcDateWindow({
-    role: "qc",
-    userId: currentUserId,
-  });
   const latestRequestEntry = getCurrentQcRequest(qc);
 
   if (!latestRequestEntry) {
@@ -213,7 +209,7 @@ export const getQcUserUpdateRequestAvailability = (
       latestInspectionRecord: null,
     };
   }
-  if (deadlineTime && Date.now() >= deadlineTime) {
+  if (deadlineValue && Date.now() >= deadlineTime) {
     const deadlineLabel = formatDateTimeIST(deadlineValue, "");
     return {
       isAvailable: false,
@@ -224,12 +220,20 @@ export const getQcUserUpdateRequestAvailability = (
       latestInspectionRecord: null,
     };
   }
+  const todayIso = getTodayISODate();
+  const updateDateWindow = getUpdateQcDateWindow({
+    role: "qc",
+    userId: currentUserId,
+    todayIso,
+    requestDateIso: deadlineValue ? "" : requestDateIso,
+  });
+  const dateToCheck = updateDateWindow?.usesRequestDate ? todayIso : requestDateIso;
   if (
     !requestDateIso ||
-    (!deadlineTime &&
+    (!deadlineValue &&
       updateDateWindow &&
-      (requestDateIso < updateDateWindow.minDate ||
-        requestDateIso > updateDateWindow.maxDate))
+      (dateToCheck < updateDateWindow.minDate ||
+        dateToCheck > updateDateWindow.maxDate))
   ) {
     return {
       isAvailable: false,
