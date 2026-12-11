@@ -2238,9 +2238,9 @@ exports.exportProductDatabaseItems = async (req, res) => {
     }));
 
     if (req.query.format === "pims") {
-      const fileBuffer = buildPimsWorkbook(rows);
+      const fileBuffer = buildPimsWorkbook(rows, productType);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-      res.setHeader("Content-Disposition", `attachment; filename="pims-tables-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.setHeader("Content-Disposition", `attachment; filename="pims-${new Date().toISOString().slice(0, 10)}.xlsx"`);
       return res.status(200).send(fileBuffer);
     }
 

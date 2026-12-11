@@ -101,6 +101,20 @@ export const flattenTemplateFields = (template = {}) =>
     })),
   );
 
+const getSavedProductSpecFields = (item) => {
+  const fields = item?.product_specs?.fields;
+  return Array.isArray(fields) ? fields : [];
+};
+
+const isPimsField = (field) => normalizeTemplateKey(field?.group_key) === "pims";
+
+export const getDisplayedProductSpecFields = (item) => {
+  const fields = getSavedProductSpecFields(item);
+  return normalizeTemplateKey(item?.product_type?.key) === "table"
+    ? fields.filter((field) => !isPimsField(field))
+    : fields;
+};
+
 export const isTemplateFieldVisible = (field = {}, fieldValues = {}) => {
   const visibleWhen = field?.validation?.visible_when;
   if (!visibleWhen || typeof visibleWhen !== "object" || Array.isArray(visibleWhen)) {
@@ -858,6 +872,7 @@ export const buildProductTypePayload = ({
   selectedProductTypeKey = "",
   formState = {},
   includeSizeFields = true,
+  existingItem = null,
 } = {}) => {
   const normalizedProductTypeKey = normalizeTemplateKey(selectedProductTypeKey);
 
@@ -878,8 +893,9 @@ export const buildProductTypePayload = ({
   const itemSizes = [];
   const boxSizes = [];
   const rawValues = {};
+  const templateFields = flattenTemplateFields(template);
 
-  flattenTemplateFields(template).forEach((field) => {
+  templateFields.forEach((field) => {
     const fieldKey = normalizeTemplateKey(field?.key);
     if (!isTemplateFieldVisible(field, formState?.fieldValues)) {
       if (isNotApplicableSectionField(field, formState?.fieldValues)) {
@@ -950,6 +966,16 @@ export const buildProductTypePayload = ({
     rawValues[fieldKey] =
       currentValue instanceof File ? serializeFileMetadata(currentValue) : currentValue;
   });
+
+  if (normalizedProductTypeKey === "table" && normalizeTemplateKey(existingItem?.product_type?.key) === "table") {
+    const editableKeys = new Set(templateFields.map((field) => normalizeTemplateKey(field.key)));
+    const savedRawValues = existingItem?.product_specs?.raw_values || {};
+    for (const field of getSavedProductSpecFields(existingItem).filter(isPimsField)) {
+      if (editableKeys.has(normalizeTemplateKey(field.key))) continue;
+      productFields.push(field);
+      if (Object.hasOwn(savedRawValues, field.key)) rawValues[field.key] = savedRawValues[field.key];
+    }
+  }
 
   const productType = {
     template: template?._id || null,

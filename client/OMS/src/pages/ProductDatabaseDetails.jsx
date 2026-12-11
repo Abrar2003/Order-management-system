@@ -8,6 +8,7 @@ import { ProductDatabaseModal } from "./ProductDatabase";
 import { formatEan13BarcodeDisplay } from "../utils/barcode";
 import { formatDateDDMMYYYY } from "../utils/date";
 import { getProductDatabaseEmptyLabel } from "../utils/productDatabaseDisplay";
+import { getDisplayedProductSpecFields } from "../utils/productTypeTemplates";
 import "../App.css";
 
 const normalizeText = (value) => String(value ?? "").trim();
@@ -261,17 +262,14 @@ const ProductDatabaseDetails = () => {
   };
 
   const specGroups = useMemo(() => {
-    const fields = Array.isArray(productDatabase?.product_specs?.fields)
-      ? productDatabase.product_specs.fields
-      : [];
-    return fields.reduce((groups, field) => {
+    return getDisplayedProductSpecFields(productDatabase).reduce((groups, field) => {
       const groupLabel = normalizeText(field?.group_label) || "Product Specs";
       const existing = groups.get(groupLabel) || [];
       existing.push(field);
       groups.set(groupLabel, existing);
       return groups;
     }, new Map());
-  }, [productDatabase?.product_specs?.fields]);
+  }, [productDatabase]);
   const basicInfoFields = (specGroups.get("Basic Info") || []).filter(
     (field) => !["item number", "description", "barcode number"].includes(
       normalizeText(field?.label || formatLabel(field?.key)).toLowerCase(),

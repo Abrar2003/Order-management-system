@@ -26,6 +26,7 @@ import {
 import { formatEan13BarcodeDisplay } from "../utils/barcode";
 import { formatDateDDMMYYYY, formatDateTimeIST } from "../utils/date";
 import { formatFixedNumber, formatLbhValue } from "../utils/measurementDisplay";
+import { getDisplayedProductSpecFields } from "../utils/productTypeTemplates";
 import {
   getNextClientSortState,
   sortClientRows,
@@ -1046,7 +1047,7 @@ const ItemDetails = () => {
 
   const specGroups = useMemo(() => {
     const groups = new Map();
-    (Array.isArray(item?.product_specs?.fields) ? item.product_specs.fields : []).forEach((field) => {
+    getDisplayedProductSpecFields(item).forEach((field) => {
       const groupLabel = toDisplay(field?.group_label || field?.group_key, "Product Specs");
       const rows = groups.get(groupLabel) || [];
       rows.push({
@@ -1056,7 +1057,7 @@ const ItemDetails = () => {
       groups.set(groupLabel, rows);
     });
     return groups;
-  }, [item?.product_specs?.fields]);
+  }, [item]);
 
   const rawValueRows = useMemo(
     () => normalizeRawValues(item?.product_specs?.raw_values),

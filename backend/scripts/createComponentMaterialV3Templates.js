@@ -4,6 +4,7 @@ const { loadEnvFiles } = require("../config/loadEnv");
 const connectDB = require("../config/connectDB");
 const ProductTypeTemplate = require("../models/productTypeTemplate.model");
 const { prepareTemplatePayload } = require("../helpers/productTypeTemplates");
+const { applyProductTypePimsFields } = require("../helpers/productTypePimsFields");
 
 const MATERIAL_TYPES = ["Wood", "Stone", "Metal"];
 const COATING_TYPES = ["Powder Coating", "Plating", "Other"];
@@ -143,7 +144,7 @@ const buildComponentMaterialV3Template = (template = {}) => {
     buildComponentGroup(component, 30 + index),
   );
 
-  return prepareTemplatePayload({
+  const updatedTemplate = {
     key,
     label: template.label,
     description: template.description || "",
@@ -154,7 +155,9 @@ const buildComponentMaterialV3Template = (template = {}) => {
       ...components,
       ...baseGroups.filter((group) => Number(group.order || 0) >= 30),
     ],
-  });
+  };
+  applyProductTypePimsFields(updatedTemplate);
+  return prepareTemplatePayload(updatedTemplate);
 };
 
 const main = async () => {

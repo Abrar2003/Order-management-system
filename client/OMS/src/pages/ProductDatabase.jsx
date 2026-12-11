@@ -1570,6 +1570,7 @@ export const ProductDatabaseModal = ({
         selectedProductTypeKey: form.productTypeKey,
         formState: productTypeForm,
         includeSizeFields: false,
+        existingItem: item,
       });
     }
 
@@ -1596,6 +1597,7 @@ export const ProductDatabaseModal = ({
     };
   }, [
     draftItem,
+    item,
     form.productTypeKey,
     form.productTypeVersion,
     productTypeForm,
@@ -2860,7 +2862,7 @@ const ProductDatabase = () => {
                   className="btn btn-outline-primary btn-sm"
                   onClick={() => handleExportXls("pims")}
                   disabled={loading || exporting || Number(pagination.total || 0) === 0}
-                  title="Export tables in PIMS format using the current filters"
+                  title="Export tables and cabinets in PIMS format using the current filters"
                 >
                   {exporting ? "Exporting..." : "Export PIMS"}
                 </button>

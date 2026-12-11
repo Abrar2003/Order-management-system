@@ -1,18 +1,18 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const XLSX = require("xlsx");
-const { PIMS_HEADERS, buildPimsRow, buildPimsWorkbook } = require("../helpers/pimsExport");
-const { PIMS_FIELDS, addPimsTemplateFields } = require("../helpers/pimsTemplateFields");
-const { prepareTemplatePayload } = require("../helpers/productTypeTemplates");
+const { PIMS_HEADERS, CABINET_PIMS_HEADERS, buildPimsRow, buildPimsWorkbook } = require("../helpers/pimsExport");
 const { buildProductDatabaseRow } = require("../helpers/productDatabase");
 
 const field = (key, value) => ({ key, value_type: "string", value_text: value });
+const flag = (key, value) => ({ key, value_type: "boolean", value_boolean: value });
 const diningTable = () => ({
-  code: "000123", name: "Existing name", kd: true,
+  code: "000123", name: "Existing name", description: "Oak table", kd: true,
   product_type: { key: "table", label: "Table" },
   product_specs: {
     fields: [
-      field("sub_product_type", "Dining Table"), field("article_name", "Oak table"),
+      field("sub_product_type", "Dining Table"), field("article_name", "Old PIMS name"),
+      field("item_number", "Old PIMS number"), field("description", "Old PIMS description"),
       field("season", "SS26"), field("top_color_name", "Brown, Black"),
       field("legs_color_name", "Black"), field("top_wood_type", "Oak"),
       field("legs_metal_type", "Steel"), field("finish", "Lacquered, brushed"),
@@ -32,7 +32,7 @@ const diningTable = () => ({
 test("PIMS workbook matches all image headings, preserving codes, colli slots, and source data", () => {
   const table = diningTable();
   const original = structuredClone(table);
-  const buffer = buildPimsWorkbook([buildProductDatabaseRow(table), { product_type: { key: "cabinet" } }]);
+  const buffer = buildPimsWorkbook([buildProductDatabaseRow(table)]);
   const workbook = XLSX.read(buffer, { type: "buffer" });
   const data = XLSX.utils.sheet_to_json(workbook.Sheets.PIMS, { header: 1, defval: "" });
   assert.deepEqual(data, [PIMS_HEADERS, [
@@ -46,7 +46,7 @@ test("PIMS workbook matches all image headings, preserving codes, colli slots, a
 
 test("PIMS uses existing fallbacks without turning maintenance flags or clearance into instructions", () => {
   const row = buildPimsRow({
-    code: "001", name: "Coffee table", kd: false,
+    code: "001", description: "Coffee table", kd: false,
     pd_item_sizes: [{ remark: "item", L: 0, B: 50, H: 40 }],
     pd_box_sizes: [{ remark: "top", L: 110, B: 60, H: 10, gross_weight: 0 }],
     product_specs: {
@@ -70,34 +70,67 @@ test("PIMS uses existing fallbacks without turning maintenance flags or clearanc
   assert.deepEqual(buildPimsRow({}).slice(14), ["", "", "", "", "", ""]);
 });
 
-test("PIMS field additions are optional, additive, valid and idempotent", () => {
-  const template = { key: "table", label: "Table", groups: [{
-    key: "basic_info", label: "Basic Info", fields: [
-      { key: "season", label: "Existing Season", input_type: "text", value_type: "string", required: true },
-      { key: "maintenance_instruction", label: "Maintenance Instruction", input_type: "boolean", value_type: "boolean" },
-    ],
-  }] };
-  const originalGroup = structuredClone(template.groups[0]);
-  addPimsTemplateFields(template);
-  assert.deepEqual(template.groups[0], originalGroup);
-  assert.equal(template.groups[1].fields.length, 4);
-  assert.ok(template.groups[1].fields.every((entry) => entry.required === false));
-  assert.deepEqual(template.groups[1].fields.map((entry) => entry.key), PIMS_FIELDS.map((entry) => entry.key).filter((key) => key !== "season"));
-  const once = structuredClone(template);
-  addPimsTemplateFields(template);
-  assert.deepEqual(template, once);
-  assert.doesNotThrow(() => prepareTemplatePayload(template));
-  const cabinet = { key: "cabinet", groups: [] };
-  addPimsTemplateFields(cabinet);
-  assert.deepEqual(cabinet.groups, []);
-});
-
 test("PIMS ignores not-applicable materials and keeps spreadsheet text as text", () => {
   const table = diningTable();
   table.product_specs.fields.push(field("frame_wood_type", "N/A"));
-  table.product_specs.fields.find((entry) => entry.key === "article_name").value_text = "=1+1";
+  table.description = "=1+1";
   const book = XLSX.read(buildPimsWorkbook([table]), { type: "buffer" });
   assert.equal(book.Sheets.PIMS.B2.t, "s");
   assert.equal(book.Sheets.PIMS.B2.f, undefined);
   assert.equal(book.Sheets.PIMS.E2.v, "Oak, Steel");
+});
+
+test("mixed exports retain the Table layout and put Cabinets in their own column order", () => {
+  const cabinet = buildProductDatabaseRow({
+    code: "0042", description: "Oak cabinet", kd: true,
+    product_type: { key: "cabinet", label: "Cabinet" },
+    pd_item_sizes: [{ remark: "item1", L: 40, B: 120, H: 80, net_weight: 32 }],
+    pd_box_sizes: [{ remark: "box2", L: 130, B: 50, H: 90, gross_weight: 36 }],
+    product_specs: {
+      fields: [
+        field("season", "FW26"), field("maintenance_text", "Wipe with a dry cloth"),
+        flag("top_material_enabled", true), field("top_material_type", "Wood"),
+        field("top_wood_type", "Oak, Walnut"), field("top_stone_type", "Stale marble"),
+        flag("top_has_color", true), field("top_color_name", "Brown, Natural"),
+        flag("body_material_enabled", false), field("body_wood_type", "Disabled pine"),
+        field("body_color_name", "Disabled green"), field("body_coating_type", "Plating"),
+        flag("base_material_enabled", true), field("base_material_type", "Metal"),
+        field("base_metal_type", "Steel"), field("base_coating_type", "Powder Coating"),
+        flag("base_has_color", false), field("base_color_name", "Disabled red"),
+        field("material_1", "Stale legacy material"), field("color_1", "Stale legacy color"),
+        flag("storage_enabled", true),
+        { key: "carrying_capacity", value_type: "number", value_number: 25 },
+      ],
+    },
+  });
+  const book = XLSX.read(buildPimsWorkbook([
+    diningTable(), cabinet, { product_type: { key: "chairs_and_lounge_chairs" } },
+  ]), { type: "buffer" });
+  assert.deepEqual(book.SheetNames, ["PIMS", "Cabinets"]);
+  assert.deepEqual(CABINET_PIMS_HEADERS, [
+    "Article number", "Article name", "Season", "Color", "Material", "Finish", "Maintenance",
+    "KD", "Nett weight", "Width", "Depth", "Height", "Carrying capacity",
+    "Package size colli 1", "Package size colli 2", "Package size colli 3",
+    "Weight colli 1", "Weight colli 2", "Weight colli 3",
+  ]);
+  assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets.Cabinets, { header: 1, defval: "" }), [
+    CABINET_PIMS_HEADERS,
+    ["0042", "Oak cabinet", "FW26", "Brown, Natural", "Oak, Walnut, Steel", "Powder Coating",
+      "Wipe with a dry cloth", "Yes", 32, 120, 40, 80, 25, "", "130 x 50 x 90", "", "", 36, ""],
+  ]);
+  assert.equal(book.Sheets.Cabinets.A2.t, "s");
+  cabinet.product_specs.fields.find((entry) => entry.key === "storage_enabled").value_boolean = false;
+  assert.equal(buildPimsRow(cabinet)[12], "");
+  assert.deepEqual(XLSX.read(buildPimsWorkbook([], "cabinet"), { type: "buffer" }).SheetNames, ["Cabinets"]);
+});
+
+test("older cabinets retain saved material, color, and finish values", () => {
+  const row = buildPimsRow({
+    product_type: { key: "cabinet" },
+    product_specs: { fields: [
+      field("material_cabinet", "Oak"), field("material_drawer", "Plywood"),
+      field("color_cabinet", "Natural"), field("leg_color", "Black"), flag("powder_coating", true),
+    ] },
+  });
+  assert.deepEqual(row.slice(3, 6), ["Natural, Black", "Oak, Plywood", "Powder Coating"]);
 });

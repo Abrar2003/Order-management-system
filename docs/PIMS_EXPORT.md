@@ -1,35 +1,30 @@
-# PIMS table export
+# PIMS export
 
-Product Database → **Export PIMS** downloads an `.xlsx` workbook with one row per
-Table product, including Coffee Tables. It uses the current search, brand, vendor,
-type, subtype, status and completion filters across all pages. Existing Product
-Database export permissions and data access restrictions apply. Export XLS stays unchanged.
+In Product Database, select **Export PIMS** to download an `.xlsx` with one row
+per matching Table or Cabinet. The export uses the current search, brand, vendor,
+type, subtype, status and completion filters across all pages. Product Database
+export permissions and data access restrictions apply.
 
-The 20 columns follow the supplied PIMS list in order. Colors and materials are
-comma-separated, deduplicated values across components. Package sizes use
-`L x W x H`; package weights use gross weight. Values retain the stored units
-(OMS size inputs use cm and weights use kg); no unit conversion occurs.
-Blank values remain blank. Numbered box remarks keep their colli slots even when
-one is missing; other box remarks use their saved order. PIMS has three colli slots.
+The `PIMS` sheet uses the Table column layout. The `Cabinets` sheet uses the
+Cabinet column layout. A mixed result includes both sheets.
 
-Article Name falls back to the existing product name and description. Finish falls
-back to coating/treatment and enabled brush/sandblasting/sealer values. Maintenance
-Instruction is a boolean and is never exported as maintenance text. Leg Clearance
-From Floor is not assumed to mean underside height. Underside height and leg
-distance are exported only for the Dining Table subtype.
+| PIMS field | OMS source |
+| --- | --- |
+| Article number | Item code, preserved as text |
+| Article name | Item description |
+| Season | Basic Info → Season |
+| Color and Material | Comma-separated values from enabled components. Material uses the selected wood, stone or metal type. Color uses the component's Color Name when enabled. Older records can still use their saved legacy fields. |
+| Finish | Saved finish when present, otherwise treatment and enabled component finishes |
+| Maintenance | Maintenance → Maintenance |
+| Carrying capacity | Storage → Carrying Capacity, exported in kg on the Cabinets sheet |
+| Cabinet nett weight and dimensions | Existing item net weight and measurements. Depth uses the stored length. |
+| Package size and weight | Existing box dimensions in `L x W x H` format and box gross weight |
 
-To add the five optional PIMS fields to active Table templates, run from `backend/`:
+Numbered box remarks keep their colli slots when an earlier box is missing.
+When no boxes are numbered, their saved order supplies the three slots. Size
+values use the stored units (cm and kg). Table underside height and leg distance
+are exported for Dining Tables.
 
-```sh
-npm run update:pims-template-fields
-```
-
-This adds Article Name, Season, Finish, Maintenance Text and Height to Underside of
-Tabletop in a PIMS group. It does not rename, overwrite, remove or backfill existing
-fields or products. Repeated runs do not duplicate fields. New seeded Table
-templates also include these fields. Refresh the Product Database after setup.
-Existing products need the new values entered before those values can export.
-
-The supplied image specifies headings, but no PIMS import specification was
-provided. File type, units and package-size syntax must be validated with PIMS
-before relying on automated imports.
+`npm run update:product-type-pims-fields` from `backend` adds the editable
+fields to existing active Table and Cabinet templates. The deploy script runs
+it before the legacy Table PIMS group cleanup.

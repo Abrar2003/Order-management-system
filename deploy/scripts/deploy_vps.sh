@@ -194,7 +194,8 @@ npx puppeteer browsers install chrome
 NODE_ENV=production npm run check:env
 NODE_ENV=production npm run update:table-template-fields
 NODE_ENV=production npm run seed:table-sub-product-type
-NODE_ENV=production npm run update:pims-template-fields
+NODE_ENV=production npm run update:product-type-pims-fields
+NODE_ENV=production npm run update:remove-pims-template-group
 NODE_ENV=production npm run update:table-product-spec-groups
 NODE_ENV=production node scripts/backfillQcMismatchReviews.js
 

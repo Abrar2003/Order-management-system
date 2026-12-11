@@ -4,6 +4,7 @@ import {
   buildProductTypePayload,
   applyLegacyComponentMaterialMigration,
   createProductTypeFormState,
+  getDisplayedProductSpecFields,
   getLegacyComponentMaterialMigration,
   getProductTypeTemplateForEdit,
   getProductTypeValidationErrorMessages,
@@ -37,6 +38,33 @@ const payloadKeys = (fieldValues) =>
     selectedProductTypeKey: "cabinet",
     formState: { fieldValues },
   }).product_specs.fields.map((field) => field.key);
+
+test("editing Table specs keeps saved values from the removed PIMS group", () => {
+  const seasonField = { key: "season", label: "Season", input_type: "text", value_type: "string" };
+  const tableTemplate = {
+    key: "table",
+    groups: [{ key: "basic_info", fields: [{ key: "description", input_type: "text" }] }],
+  };
+  const savedSeason = { ...seasonField, group_key: "pims", value_text: "SS26" };
+  const existingItem = {
+    product_type: { key: "table" },
+    product_specs: { fields: [savedSeason], raw_values: { season: "SS26" } },
+  };
+  const options = {
+    template: tableTemplate,
+    selectedProductTypeKey: "table",
+    formState: { fieldValues: { description: "Oak table", season: "Unsaved edit" } },
+    existingItem,
+  };
+  const specs = buildProductTypePayload(options).product_specs;
+  assert.deepEqual(specs.fields.map((field) => field.key), ["description", "season"]);
+  assert.deepEqual(specs.fields[1], savedSeason);
+  assert.deepEqual(specs.raw_values, { description: "Oak table", season: "SS26" });
+  assert.deepEqual(getDisplayedProductSpecFields({ ...existingItem, product_specs: specs }), [specs.fields[0]]);
+
+  const otherType = buildProductTypePayload({ ...options, template, selectedProductTypeKey: "cabinet" });
+  assert.equal(otherType.product_specs.fields.some((field) => field.key === "season"), false);
+});
 
 test("editing legacy records selects the newest active definition for the same product type", () => {
   for (const key of ["table", "cabinet"]) {

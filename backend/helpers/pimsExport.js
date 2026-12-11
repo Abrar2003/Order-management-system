@@ -1,16 +1,26 @@
 const XLSX = require("xlsx");
 
-const PIMS_HEADERS = [
-  "Article number", "Article name", "Season", "Color", "Material", "Finish",
-  "Maintenance", "Length", "Width", "Height", "Thickness of tabletop",
-  "Height up until bottom of tabletop", "Distance between legs", "KD",
+const ARTICLE_HEADERS = [
+  "Article number", "Article name", "Season", "Color", "Material", "Finish", "Maintenance",
+];
+const PACKAGE_HEADERS = [
   "Package size colli 1", "Package size colli 2", "Package size colli 3",
   "Weight colli 1", "Weight colli 2", "Weight colli 3",
 ];
+const PIMS_HEADERS = [
+  ...ARTICLE_HEADERS, "Length", "Width", "Height", "Thickness of tabletop",
+  "Height up until bottom of tabletop", "Distance between legs", "KD",
+  ...PACKAGE_HEADERS,
+];
+const CABINET_PIMS_HEADERS = [
+  ...ARTICLE_HEADERS, "KD", "Nett weight", "Width", "Depth", "Height", "Carrying capacity",
+  ...PACKAGE_HEADERS,
+];
 
 const text = (value) => String(value ?? "").trim();
+const isPlaceholder = (value) => /^(n\/a|-)$/i.test(text(value));
 const joinValues = (values) => [...new Set(values.flatMap((value) =>
-  text(value).split(",").map(text).filter((entry) => entry && !/^(n\/a|-)$/i.test(entry)),
+  text(value).split(",").map(text).filter((entry) => entry && !isPlaceholder(entry)),
 ))].join(", ");
 
 const specValue = (field) => {
@@ -28,11 +38,31 @@ const dimensions = (entry) => entry && [entry.L, entry.B, entry.H].every(
 const buildPimsRow = (row) => {
   const specs = row.product_specs || {};
   const fields = specs.fields || [];
-  const value = (key) => specValue(fields.find((field) => field.key === key));
-  const matchingValues = (pattern) => fields.filter((field) => pattern.test(field.key))
-    .map(specValue).filter((entry) => typeof entry !== "boolean");
+  const byKey = new Map(fields.map((field) => [field.key, field]));
+  const value = (key) => {
+    const result = specValue(byKey.get(key));
+    return isPlaceholder(result) ? "" : result;
+  };
+  const enabled = (component) => value(`${component}_material_enabled`) !== false;
+  const hasComponentSwitches = fields.some((field) => /_material_enabled$/.test(field.key));
+  const componentValues = (pattern, legacyPattern, isVisible) => fields.filter(({ key }) => {
+    const match = key.match(pattern);
+    if (match) return enabled(match[1]) && isVisible(match[1], match[2]);
+    return !hasComponentSwitches && legacyPattern.test(key);
+  }).map(({ key }) => value(key)).filter((entry) => typeof entry !== "boolean");
+  const colors = componentValues(/^(.+)_color_name$/,
+    /^(color(_\d+|_top|_cabinet)?|(top|legs?|frame|cabinet)_color)$/,
+    (component) => value(`${component}_has_color`) !== false);
+  const materials = componentValues(/^(.+)_(wood|stone|metal)_type$/,
+    /^(material(_\d+|_top|_leg|_frame|_cabinet|_body|_back|_doors?|_drawers?|_base|_shelf|_shelves)?|backing_material)$/,
+    (component, material) => {
+      const selected = text(value(`${component}_material_type`)).toLowerCase();
+      return !selected || selected === material;
+    });
   const itemSizes = row.pd_item_sizes?.length ? row.pd_item_sizes : specs.item_sizes || [];
-  const article = itemSizes.find((entry) => ["item", "article"].includes(entry.remark));
+  const article = itemSizes.find((entry) => ["item", "article"].includes(entry.remark))
+    || itemSizes.find((entry) => entry.remark === "item1")
+    || itemSizes.find((entry) => !entry.remark);
   const boxes = row.pd_box_sizes?.length ? row.pd_box_sizes : specs.box_sizes || [];
   const numberedBoxes = [1, 2, 3].map((number) => {
     const numbered = boxes.find((entry) => entry.remark === `box${number}`);
@@ -40,41 +70,69 @@ const buildPimsRow = (row) => {
     return numbered || (boxes.some((entry) => /^box[123]$/.test(entry.remark))
       ? undefined : boxes[number - 1]);
   });
-  const dining = text(value("sub_product_type") || row.sub_product_type).toLowerCase() === "dining table";
   const finish = value("finish") || joinValues([
-    ...matchingValues(/^(treated|lacquer_type|.*_coating_type|.*_coating_other)$/)
-      .filter((entry) => entry !== "Other"),
-    ...fields.filter((field) => /(^|_)(wire_brush|sandblasting|sandblasted|sealer)$/.test(field.key)
-      && specValue(field) === true).map((field) => field.label),
+    value("treated"), value("lacquer_type"),
+    !hasComponentSwitches && value("powder_coating") === true ? "Powder Coating" : "",
+    ...fields.flatMap(({ key, label }) => {
+      const coating = key.match(/^(.+)_coating_type$/);
+      if (coating && enabled(coating[1])) {
+        const type = text(value(`${coating[1]}_material_type`)).toLowerCase();
+        if (type && type !== "metal") return [];
+        return [value(key) === "Other" ? value(`${coating[1]}_coating_other`) : value(key)];
+      }
+      const brushOrSealer = key.match(/^(?:(.+)_)?(wire_brush|sandblasting|sandblasted|sealer)$/);
+      return brushOrSealer && (!brushOrSealer[1] || enabled(brushOrSealer[1])) && value(key) === true
+        ? [label] : [];
+    }),
   ]);
+  const articleValues = [
+    text(row.code), text(row.description), value("season"), joinValues(colors),
+    joinValues(materials), finish, value("maintenance_text"),
+  ];
+  const kd = row.kd === true || value("assembly_needed") === true ? "Yes" : "No";
+  const packageValues = [
+    ...numberedBoxes.map(dimensions), ...numberedBoxes.map((entry) => entry?.gross_weight ?? ""),
+  ];
+  if (text(row.product_type?.key).toLowerCase() === "cabinet") {
+    return [
+      ...articleValues, kd, article?.net_weight ?? "", article?.B ?? "", article?.L ?? "",
+      article?.H ?? "", value("storage_enabled") === false ? "" : value("carrying_capacity"),
+      ...packageValues,
+    ];
+  }
+
+  const dining = text(value("sub_product_type") || row.sub_product_type).toLowerCase() === "dining table";
   return [
-    text(value("item_number") || row.code),
-    value("article_name") || row.name || value("description") || row.description || "",
-    value("season"),
-    joinValues(matchingValues(/(^color(_\d+)?$|_color_name$)/)),
-    joinValues(matchingValues(/(^material(_\d+|_top|_leg|_frame)?$|_(wood|stone|metal)_type$)/)),
-    finish,
-    value("maintenance_text"),
+    ...articleValues,
     article?.L ?? "", article?.B ?? "", article?.H ?? "",
     value("table_top_thickness"),
     dining ? value("height_to_underside") : "",
     dining ? value("distances_between_legs") || dimensions(
       (specs.item_sizes || []).find((entry) => entry.remark === "leg_distance"),
     ) : "",
-    row.kd === true || value("assembly_needed") === true ? "Yes" : "No",
-    ...numberedBoxes.map(dimensions),
-    ...numberedBoxes.map((entry) => entry?.gross_weight ?? ""),
+    kd,
+    ...packageValues,
   ];
 };
 
-const buildPimsWorkbook = (rows) => {
-  const data = rows.filter((row) => text(row.product_type?.key).toLowerCase() === "table")
-    .map(buildPimsRow);
-  const sheet = XLSX.utils.aoa_to_sheet([PIMS_HEADERS, ...data]);
-  sheet["!cols"] = PIMS_HEADERS.map((header) => ({ wch: Math.max(18, header.length + 2) }));
+const buildPimsWorkbook = (rows, productType = "") => {
+  const tables = [];
+  const cabinets = [];
+  for (const row of rows) {
+    const key = text(row.product_type?.key).toLowerCase();
+    if (key === "table") tables.push(buildPimsRow(row));
+    if (key === "cabinet") cabinets.push(buildPimsRow(row));
+  }
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, "PIMS");
+  const appendSheet = (name, headers, data) => {
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    sheet["!cols"] = headers.map((header) => ({ wch: Math.max(18, header.length + 2) }));
+    XLSX.utils.book_append_sheet(workbook, sheet, name);
+  };
+  const cabinetFilter = text(productType).toLowerCase() === "cabinet";
+  if (tables.length || (!cabinets.length && !cabinetFilter)) appendSheet("PIMS", PIMS_HEADERS, tables);
+  if (cabinets.length || cabinetFilter) appendSheet("Cabinets", CABINET_PIMS_HEADERS, cabinets);
   return XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
 };
 
-module.exports = { PIMS_HEADERS, buildPimsRow, buildPimsWorkbook };
+module.exports = { PIMS_HEADERS, CABINET_PIMS_HEADERS, buildPimsRow, buildPimsWorkbook };

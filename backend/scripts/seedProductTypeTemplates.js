@@ -4,8 +4,8 @@ const { loadEnvFiles } = require("../config/loadEnv");
 const connectDB = require("../config/connectDB");
 const ProductTypeTemplate = require("../models/productTypeTemplate.model");
 const { prepareTemplatePayload } = require("../helpers/productTypeTemplates");
-const { addPimsTemplateFields } = require("../helpers/pimsTemplateFields");
 const { applyCommonProductDatabaseFields } = require("../helpers/productTypeTemplateCommonFields");
+const { applyProductTypePimsFields } = require("../helpers/productTypePimsFields");
 
 const buildField = ({
   key,
@@ -589,7 +589,9 @@ const buildTableTemplate = () => {
       },
     ],
   };
-  return prepareTemplatePayload(addPimsTemplateFields(applyCommonProductDatabaseFields(template)));
+  applyCommonProductDatabaseFields(template);
+  applyProductTypePimsFields(template);
+  return prepareTemplatePayload(template);
 };
 
 const seedTemplate = async (payload = {}) => {
