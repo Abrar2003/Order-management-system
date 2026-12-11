@@ -2203,7 +2203,7 @@ exports.exportProductDatabaseItems = async (req, res) => {
     const brand = req.query.brand;
     const vendor = req.query.vendor;
     const status = req.query.status;
-    const productType = req.query.product_type;
+    const productType = normalizeFilterValue(req.query.product_type);
     const subProductType = req.query.sub_product_type;
     const detailsRange = normalizeProductDatabaseCompletionRange(req.query.details);
     const baseMatch = applyItemDataAccess(

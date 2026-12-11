@@ -10,6 +10,7 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "seed:product-types": "node scripts/seedProductTypeTemplates.js",
+    "seed:chairs-and-lounge-chairs": "node scripts/seedChairsAndLoungeChairsTemplate.js",
     "update:product-type-pims-fields": "node scripts/updateProductTypePimsFields.js",
     "update:remove-pims-template-group": "node scripts/removePimsTemplateGroup.js",
     "update:table-template-fields": "node scripts/moveTableTemplateFields.js",

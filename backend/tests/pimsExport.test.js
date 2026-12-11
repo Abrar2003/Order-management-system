@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const XLSX = require("xlsx");
 const { PIMS_HEADERS, CABINET_PIMS_HEADERS, buildPimsRow, buildPimsWorkbook } = require("../helpers/pimsExport");
 const { buildProductDatabaseRow } = require("../helpers/productDatabase");
+const { mapUploadedRowToProductSpecs } = require("../helpers/productTypeTemplates");
+const { buildChairsAndLoungeChairsTemplate } = require("../scripts/seedChairsAndLoungeChairsTemplate");
 
 const field = (key, value) => ({ key, value_type: "string", value_text: value });
 const flag = (key, value) => ({ key, value_type: "boolean", value_boolean: value });
@@ -104,9 +106,9 @@ test("mixed exports retain the Table layout and put Cabinets in their own column
     },
   });
   const book = XLSX.read(buildPimsWorkbook([
-    diningTable(), cabinet, { product_type: { key: "chairs_and_lounge_chairs" } },
+    diningTable(), cabinet, { product_type: { key: "sofa" } },
   ]), { type: "buffer" });
-  assert.deepEqual(book.SheetNames, ["PIMS", "Cabinets"]);
+  assert.deepEqual(book.SheetNames, ["PIMS", "Cabinets", "Chairs and Lounge Chairs"]);
   assert.deepEqual(CABINET_PIMS_HEADERS, [
     "Article number", "Article name", "Season", "Color", "Material", "Finish", "Maintenance",
     "KD", "Nett weight", "Width", "Depth", "Height", "Carrying capacity",
@@ -133,4 +135,38 @@ test("older cabinets retain saved material, color, and finish values", () => {
     ] },
   });
   assert.deepEqual(row.slice(3, 6), ["Natural, Black", "Oak, Plywood", "Powder Coating"]);
+});
+
+test("the chairs sheet exports the image headings and all saved template values in order", () => {
+  const expectedHeaders = [
+    "Article number", "Article name", "Season", "Color", "Material", "Fabric", "Finish",
+    "Chair base", "Maintenance", "KD", "Nett weight", "Width", "Depth", "Height",
+    "Seatdepth", "Seatheight", "Armrest height", "Carrying capacity", "Colli", "Package size", "Weight colli",
+  ];
+  const expectedValues = [
+    "000042", "Swivel lounge chair", "SS26", "Sand, Black", "Oak, Steel", "Bouclé", "Lacquered",
+    "180 degrees swivel with automatic return", "Wipe with a dry cloth", "No", 13.5, 74, 82, 91,
+    47, 44, "", 120, 1, "81 x 86 x 98", 0,
+  ];
+  const template = buildChairsAndLoungeChairsTemplate();
+  const productType = { key: template.key, label: template.label };
+  const source = Object.fromEntries(expectedHeaders.map((header, index) => [header, expectedValues[index]]));
+  source.Color = "Sand,Black, Sand";
+  const chair = buildProductDatabaseRow({
+    code: "MASTER-001", description: "Master description", kd: true,
+    product_type: productType,
+    product_specs: mapUploadedRowToProductSpecs(source, template),
+  });
+  const book = XLSX.read(buildPimsWorkbook([chair], template.key), { type: "buffer" });
+  assert.deepEqual(book.SheetNames, [template.label]);
+  const sheet = book.Sheets[template.label];
+  assert.deepEqual(XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }), [expectedHeaders, expectedValues]);
+  assert.equal(sheet.A2.t, "s");
+
+  const empty = XLSX.read(buildPimsWorkbook([], template.label), { type: "buffer" });
+  assert.deepEqual(empty.SheetNames, [template.label]);
+  assert.deepEqual(XLSX.utils.sheet_to_json(empty.Sheets[template.label], { header: 1 }), [expectedHeaders]);
+
+  const fallback = buildPimsRow({ code: "00093", description: "Dining chair", product_type: productType });
+  assert.deepEqual(fallback.slice(0, 3), ["00093", "Dining chair", ""]);
 });

@@ -2862,7 +2862,7 @@ const ProductDatabase = () => {
                   className="btn btn-outline-primary btn-sm"
                   onClick={() => handleExportXls("pims")}
                   disabled={loading || exporting || Number(pagination.total || 0) === 0}
-                  title="Export tables and cabinets in PIMS format using the current filters"
+                  title="Export tables, cabinets, and chairs in PIMS format using the current filters"
                 >
                   {exporting ? "Exporting..." : "Export PIMS"}
                 </button>

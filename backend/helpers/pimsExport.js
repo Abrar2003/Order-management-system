@@ -1,4 +1,5 @@
 const XLSX = require("xlsx");
+const { normalizeTemplateKey } = require("./productTypeTemplates");
 
 const ARTICLE_HEADERS = [
   "Article number", "Article name", "Season", "Color", "Material", "Finish", "Maintenance",
@@ -16,6 +17,31 @@ const CABINET_PIMS_HEADERS = [
   ...ARTICLE_HEADERS, "KD", "Nett weight", "Width", "Depth", "Height", "Carrying capacity",
   ...PACKAGE_HEADERS,
 ];
+const CHAIR_PRODUCT_TYPE = "chairs_and_lounge_chairs";
+const CHAIR_PIMS_COLUMNS = [
+  ["Article number", "article_number"],
+  ["Article name", "article_name"],
+  ["Season", "season"],
+  ["Color", "color"],
+  ["Material", "material"],
+  ["Fabric", "fabric"],
+  ["Finish", "finish"],
+  ["Chair base", "chair_base"],
+  ["Maintenance", "maintenance"],
+  ["KD", "kd"],
+  ["Nett weight", "nett_weight"],
+  ["Width", "width"],
+  ["Depth", "depth"],
+  ["Height", "height"],
+  ["Seatdepth", "seat_depth"],
+  ["Seatheight", "seat_height"],
+  ["Armrest height", "armrest_height"],
+  ["Carrying capacity", "carrying_capacity"],
+  ["Colli", "colli"],
+  ["Package size", "package_size"],
+  ["Weight colli", "weight_colli"],
+];
+const CHAIR_PIMS_HEADERS = CHAIR_PIMS_COLUMNS.map(([header]) => header);
 
 const text = (value) => String(value ?? "").trim();
 const isPlaceholder = (value) => /^(n\/a|-)$/i.test(text(value));
@@ -36,6 +62,7 @@ const dimensions = (entry) => entry && [entry.L, entry.B, entry.H].every(
 ) ? [entry.L, entry.B, entry.H].join(" x ") : "";
 
 const buildPimsRow = (row) => {
+  const productType = text(row.product_type?.key).toLowerCase();
   const specs = row.product_specs || {};
   const fields = specs.fields || [];
   const byKey = new Map(fields.map((field) => [field.key, field]));
@@ -43,6 +70,16 @@ const buildPimsRow = (row) => {
     const result = specValue(byKey.get(key));
     return isPlaceholder(result) ? "" : result;
   };
+  if (productType === CHAIR_PRODUCT_TYPE) {
+    const chairValues = {
+      article_number: text(value("article_number") || row.code),
+      article_name: text(value("article_name") || row.description),
+      color: joinValues([value("color")]),
+      material: joinValues([value("material")]),
+    };
+    return CHAIR_PIMS_COLUMNS.map(([, key]) => chairValues[key] ?? value(key));
+  }
+
   const enabled = (component) => value(`${component}_material_enabled`) !== false;
   const hasComponentSwitches = fields.some((field) => /_material_enabled$/.test(field.key));
   const componentValues = (pattern, legacyPattern, isVisible) => fields.filter(({ key }) => {
@@ -93,7 +130,7 @@ const buildPimsRow = (row) => {
   const packageValues = [
     ...numberedBoxes.map(dimensions), ...numberedBoxes.map((entry) => entry?.gross_weight ?? ""),
   ];
-  if (text(row.product_type?.key).toLowerCase() === "cabinet") {
+  if (productType === "cabinet") {
     return [
       ...articleValues, kd, article?.net_weight ?? "", article?.B ?? "", article?.L ?? "",
       article?.H ?? "", value("storage_enabled") === false ? "" : value("carrying_capacity"),
@@ -116,22 +153,26 @@ const buildPimsRow = (row) => {
 };
 
 const buildPimsWorkbook = (rows, productType = "") => {
-  const tables = [];
-  const cabinets = [];
+  const tabs = new Map([
+    ["table", { name: "PIMS", headers: PIMS_HEADERS, data: [] }],
+    ["cabinet", { name: "Cabinets", headers: CABINET_PIMS_HEADERS, data: [] }],
+    [CHAIR_PRODUCT_TYPE, { name: "Chairs and Lounge Chairs", headers: CHAIR_PIMS_HEADERS, data: [] }],
+  ]);
   for (const row of rows) {
-    const key = text(row.product_type?.key).toLowerCase();
-    if (key === "table") tables.push(buildPimsRow(row));
-    if (key === "cabinet") cabinets.push(buildPimsRow(row));
+    const tab = tabs.get(text(row.product_type?.key).toLowerCase());
+    if (tab) tab.data.push(buildPimsRow(row));
   }
+  const filter = normalizeTemplateKey(productType);
+  const hasMatches = [...tabs.values()].some(({ data }) => data.length > 0);
   const workbook = XLSX.utils.book_new();
-  const appendSheet = (name, headers, data) => {
+  for (const [key, { name, headers, data }] of tabs) {
+    const showChairLayout = !filter && key === CHAIR_PRODUCT_TYPE;
+    const showDefaultLayout = !hasMatches && !tabs.has(filter) && key === "table";
+    if (!data.length && key !== filter && !showChairLayout && !showDefaultLayout) continue;
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
     sheet["!cols"] = headers.map((header) => ({ wch: Math.max(18, header.length + 2) }));
     XLSX.utils.book_append_sheet(workbook, sheet, name);
-  };
-  const cabinetFilter = text(productType).toLowerCase() === "cabinet";
-  if (tables.length || (!cabinets.length && !cabinetFilter)) appendSheet("PIMS", PIMS_HEADERS, tables);
-  if (cabinets.length || cabinetFilter) appendSheet("Cabinets", CABINET_PIMS_HEADERS, cabinets);
+  }
   return XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
 };
 

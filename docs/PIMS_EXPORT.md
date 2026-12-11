@@ -1,12 +1,20 @@
 # PIMS export
 
 In Product Database, select **Export PIMS** to download an `.xlsx` with one row
-per matching Table or Cabinet. The export uses the current search, brand, vendor,
+per matching Table, Cabinet, or Chairs and Lounge Chairs product. The export uses the current search, brand, vendor,
 type, subtype, status and completion filters across all pages. Product Database
 export permissions and data access restrictions apply.
 
-The `PIMS` sheet uses the Table column layout. The `Cabinets` sheet uses the
-Cabinet column layout. A mixed result includes both sheets.
+The `PIMS`, `Cabinets`, and `Chairs and Lounge Chairs` sheets use their own
+column layouts. The chair sheet includes its 21 headings in the all-types
+export even when no chair records match.
+
+The chair sheet reads the chair template's saved fields in the supplied order.
+Empty Article Number and Article Name fields use the item code and description.
+Colors and materials export as comma-separated lists. Colli, Package Size, and
+Weight Colli use the values entered in the chair template.
+
+## Tables and Cabinets
 
 | PIMS field | OMS source |
 | --- | --- |
