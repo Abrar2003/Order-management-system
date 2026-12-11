@@ -25,6 +25,7 @@ const server = http.createServer((req, res) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const user = { _id: "aaaaaaaaaaaaaaaaaaaaaaaa", role: "super_admin", name: "AQL reviewer" };
+    const qcListViews = [];
     const qc = {
       _id: "bbbbbbbbbbbbbbbbbbbbbbbb", request_type: "AQL", request_date: "2026-10-14", inspector: user,
       order_meta: { order_id: "PO-AQL", vendor: "Vendor", brand: "Brand" },
@@ -45,7 +46,10 @@ const server = http.createServer((req, res) => {
       if (request.method() === "OPTIONS") return respond({});
       if (route.startsWith("/auth/")) return respond({ user, data: [] });
       if (route === `/qc/${qc._id}`) return respond({ data: qc });
-      if (route === "/qc/list") return respond({ data: [qc], pagination: { totalPages: 1, totalRecords: 1 }, filters: {} });
+      if (route === "/qc/list") {
+        qcListViews.push(url.searchParams.get("view"));
+        return respond({ data: [qc], pagination: { totalPages: 1, totalRecords: 1 }, filters: {} });
+      }
       if (url.pathname.endsWith("/bootstrap.min.css")) return request.respond({ status: 200, contentType: "text/css", body: fs.readFileSync(path.resolve(__dirname, "../../client/OMS/node_modules/bootstrap/dist/css/bootstrap.min.css")) });
       if (url.pathname.endsWith("/bootstrap.bundle.min.js")) return request.respond({ status: 200, contentType: "text/javascript", body: fs.readFileSync(path.resolve(__dirname, "../../client/OMS/node_modules/bootstrap/dist/js/bootstrap.bundle.min.js")) });
       if (url.pathname.startsWith("/api/") || ["xhr", "fetch"].includes(request.resourceType())) return respond({ data: [], summary: {}, filters: {} });
@@ -92,6 +96,14 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.$eval(".qc-list-table tbody tr td:nth-child(8)", (cell) => cell.textContent), "50");
     await page.goto(`${origin}/qc/${qc._id}`, { waitUntil: "networkidle0" });
     assert.doesNotMatch(await page.$eval(".qc-details-record-table thead", (node) => node.textContent), /AQL passed/i);
+    user.role = "qc";
+    await page.emulate(puppeteer.KnownDevices["iPhone 13"]);
+    await page.goto(`${origin}/qc`, { waitUntil: "networkidle0" });
+    await page.waitForSelector(".qc-list-row-actions button");
+    assert.equal(await page.$eval(".qc-list-table tbody tr td:nth-child(8)", (cell) => cell.textContent), "50");
+    assert.equal(qcListViews.at(-1), "summary");
+    await page.click(".qc-list-row-actions button");
+    await page.waitForFunction((qcId) => location.pathname === `/qc/${qcId}`, {}, qc._id);
     assert.deepEqual(errors, []);
     console.log("AQL and normal inspection columns, sample quantities, update-modal exclusion, and desktop/mobile layouts passed.");
   } finally {

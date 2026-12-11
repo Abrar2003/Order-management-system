@@ -337,6 +337,7 @@ const QCPage = () => {
     try {
       const res = await axios.get("/qc/list", {
         params: {
+          view: "summary",
           order: appliedFilters.order,
           page,
           limit: 20,
@@ -374,6 +375,7 @@ const QCPage = () => {
     }
   }, [
     appliedFilters,
+    canManageCheckedStatus,
     canUseInspectorFilter,
     page,
     sortBy,

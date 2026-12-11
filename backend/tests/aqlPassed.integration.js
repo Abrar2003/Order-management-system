@@ -116,4 +116,42 @@ test("stored AQL fields, Mongo report ownership, and dry-run/apply backfill agre
   latest.passed = 0; latest.aql_passed = 999;
   await latest.save();
   assert.equal(latest.aql_passed, 0);
+
+  const pendingOrderId = id();
+  const pendingQcId = id();
+  const pendingItem = { item_code: "OTHER", description: "Pending item" };
+  await mongoose.connection.collection("orders").insertOne({
+    _id: pendingOrderId, order_id: "PO-2", item: pendingItem, brand: "Brand", vendor: "Vendor", status: "Pending",
+  });
+  await mongoose.connection.collection("items").insertOne({ code: "ITEM", country_of_origin: "India", shipping_mark_updated: true });
+  await QC.collection.insertOne({
+    _id: pendingQcId, order: pendingOrderId, inspector, item: pendingItem, request_date: "2026-10-05",
+    order_meta: { vendor: "Vendor", brand: "Brand", order_id: "PO-2" },
+  });
+  await QC.collection.updateOne({ _id: qcId }, { $set: { inspector, request_date: "2026-10-04", qc_images: [{ key: "qc-evidence" }] } });
+  await mongoose.connection.collection("users").updateOne({ _id: inspector }, { $set: { password: "fixture-hash" } });
+
+  const list = async (query) => {
+    const result = response();
+    await qcController.getQCList({ user: { _id: inspector, role: "qc" }, query: { limit: 1, ...query } }, result);
+    assert.equal(result.statusCode, 200, JSON.stringify(result.body));
+    return result.body;
+  };
+  const pageOne = await list({ view: "summary" });
+  assert.deepEqual(pageOne.pagination, { page: 1, totalPages: 2, totalRecords: 2 });
+  assert.deepEqual(pageOne.filters.orders, ["PO-1", "PO-2"]);
+  assert.equal(String(pageOne.data[0]._id), String(pendingQcId));
+  const pageTwo = await list({ view: "summary", page: 2 });
+  const countryFiltered = await list({ country: "India" });
+  assert.equal(countryFiltered.pagination.totalRecords, 1);
+  assert.equal(countryFiltered.data[0].shipping_mark_updated, true);
+  const legacy = await list({ page: 2 });
+  assert.equal(legacy.data[0].shipping_mark_updated, true);
+  assert.ok(legacy.data[0].qc_images.length);
+  assert.equal(pageTwo.data[0].qc_images, undefined);
+  assert.equal(pageTwo.data[0].inspector.password, undefined);
+  assert.equal(pageTwo.data[0].last_inspection.passed, legacy.data[0].last_inspection.passed);
+  const filtered = await list({ view: "summary", inspection_status: legacy.data[0].inspection_status, country: "India" });
+  assert.equal(filtered.pagination.totalRecords, 1);
+  assert.equal(String(filtered.data[0]._id), String(qcId));
 });

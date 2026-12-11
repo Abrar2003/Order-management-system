@@ -3931,6 +3931,16 @@ const buildQcListMatch = ({
   return match;
 };
 
+const buildQcItemLookupStage = () => ({
+  $lookup: {
+    from: Item.collection.name,
+    localField: "item.item_code",
+    foreignField: "code",
+    pipeline: [{ $project: { country_of_origin: 1, shipping_mark_updated: 1 } }],
+    as: "qc_item_master",
+  },
+});
+
 const buildQcReportFilterStages = ({ country = "", workloadTask = "", workloadStatus = "all" } = {}) => {
   const normalizedCountry = normalizeText(country);
   const normalizedTask = normalizeText(workloadTask).toLowerCase();
@@ -3940,26 +3950,10 @@ const buildQcReportFilterStages = ({ country = "", workloadTask = "", workloadSt
     return null;
   }
 
-  const stages = [
-    {
-      $lookup: {
-        from: Item.collection.name,
-        localField: "item.item_code",
-        foreignField: "code",
-        as: "qc_item_master",
-      },
-    },
-    {
-      $addFields: {
-        shipping_mark_updated: {
-          $eq: [{ $arrayElemAt: ["$qc_item_master.shipping_mark_updated", 0] }, true],
-        },
-      },
-    },
-  ];
+  const stages = [];
 
   if (normalizedCountry && normalizedCountry.toLowerCase() !== "all") {
-    stages.push({
+    stages.push(buildQcItemLookupStage(), {
       $match: normalizedCountry.toLowerCase() === "unspecified"
         ? {
             $or: [
@@ -4324,6 +4318,24 @@ const buildQcInspectionStatusStages = (selectedStatus = "") => [
   ...(selectedStatus ? [{ $match: { inspection_status: selectedStatus } }] : []),
 ];
 
+const qcListSummaryFields = {
+  request_date: 1,
+  last_inspected_date: 1,
+  request_type: 1,
+  latest_request_history_id: 1,
+  request_history: 1,
+  quantities: 1,
+  checked: 1,
+  item: 1,
+  order_meta: 1,
+  inspector: 1,
+  "order._id": 1,
+  "order.order_id": 1,
+  "order.vendor": 1,
+  "order.quantity": 1,
+  "order.item": 1,
+};
+
 exports.getQcAlignmentOptions = async (req, res) => {
   try {
     const itemCode = normalizeText(req.query?.item_code || req.query?.itemCode);
@@ -4343,7 +4355,6 @@ exports.getQcAlignmentOptions = async (req, res) => {
 };
 
 exports.getQCList = async (req, res) => {
-  await QC.createIndexes();
   try {
     const {
       page = 1,
@@ -4358,7 +4369,9 @@ exports.getQCList = async (req, res) => {
       checked_status = "",
       sort = "-request_date",
     } = req.query;
-    const country = req.query.country ?? "";
+    const country = normalizeText(req.query.country);
+    const hasCountryFilter = Boolean(country && country.toLowerCase() !== "all");
+    const summary = req.query.view === "summary";
     const workloadTask = req.query.workload_task ?? req.query.workloadTask ?? "";
     const workloadStatus = req.query.workload_status ?? req.query.workloadStatus ?? "all";
     const selectedInspectionStatus = normalizeQcInspectionStatusFilter(
@@ -4406,8 +4419,6 @@ exports.getQCList = async (req, res) => {
         vendorFields: ["order_meta.vendor"],
       },
     );
-    const inspectionStatusStages =
-      buildQcInspectionStatusStages(selectedInspectionStatus);
     const workloadFilterStages = buildQcReportFilterStages({
       country,
       workloadTask,
@@ -4416,7 +4427,7 @@ exports.getQCList = async (req, res) => {
     if (workloadFilterStages === null) {
       return res.status(400).json({ message: "Invalid workload task or status" });
     }
-    const optionInspectionStatusStages = selectedInspectionStatus
+    const inspectionStatusFilterStages = selectedInspectionStatus
       ? buildQcInspectionStatusStages(selectedInspectionStatus)
       : [];
 
@@ -4432,26 +4443,43 @@ exports.getQCList = async (req, res) => {
           },
         },
       },
-      ...inspectionStatusStages,
+      ...inspectionStatusFilterStages,
       { $sort: sortStage },
       {
         $facet: {
           data: [
             { $skip: skip },
             { $limit: limitNum },
-
+            ...(selectedInspectionStatus ? [] : buildQcInspectionStatusStages()),
+            ...(summary ? [] : [
+              ...(hasCountryFilter ? [] : [buildQcItemLookupStage()]),
+              {
+                $addFields: {
+                  shipping_mark_updated: {
+                    $eq: [{ $arrayElemAt: ["$qc_item_master.shipping_mark_updated", 0] }, true],
+                  },
+                },
+              },
+            ]),
             {
               $lookup: {
                 from: "users",
                 localField: "inspector",
                 foreignField: "_id",
+                pipeline: [{ $project: { name: 1, email: 1, role: 1 } }],
                 as: "inspector",
               },
             },
             {
               $unwind: { path: "$inspector", preserveNullAndEmptyArrays: true },
             },
-            { $project: { request_date_sort_key: 0, qc_item_master: 0, inspection_approval_rows: 0 } },
+            {
+              $project: summary ? {
+                ...qcListSummaryFields,
+                inspection_status: 1,
+                "last_inspection.passed": 1,
+              } : { request_date_sort_key: 0, qc_item_master: 0, inspection_approval_rows: 0 },
+            },
           ],
           totalCount: [{ $count: "count" }],
         },
@@ -4465,7 +4493,7 @@ exports.getQCList = async (req, res) => {
         buildActiveOrderLookupStage("order", req.user),
         { $unwind: { path: "$order", preserveNullAndEmptyArrays: false } },
         ...workloadFilterStages,
-        ...optionInspectionStatusStages,
+        ...inspectionStatusFilterStages,
         { $group: { _id: "$order_meta.vendor" } },
         { $project: { _id: 0, value: "$_id" } },
       ]).allowDiskUse(true),
@@ -4474,7 +4502,7 @@ exports.getQCList = async (req, res) => {
         buildActiveOrderLookupStage("order", req.user),
         { $unwind: { path: "$order", preserveNullAndEmptyArrays: false } },
         ...workloadFilterStages,
-        ...optionInspectionStatusStages,
+        ...inspectionStatusFilterStages,
         { $group: { _id: "$order_meta.order_id" } },
         { $project: { _id: 0, value: "$_id" } },
       ]).allowDiskUse(true),
@@ -4483,7 +4511,7 @@ exports.getQCList = async (req, res) => {
         buildActiveOrderLookupStage("order", req.user),
         { $unwind: { path: "$order", preserveNullAndEmptyArrays: false } },
         ...workloadFilterStages,
-        ...optionInspectionStatusStages,
+        ...inspectionStatusFilterStages,
         { $group: { _id: "$item.item_code" } },
         { $project: { _id: 0, value: "$_id" } },
       ]).allowDiskUse(true),
@@ -4499,7 +4527,7 @@ exports.getQCList = async (req, res) => {
     const data = rawData.map((entry) => ({
       ...entry,
       ...(req.query.include_timber_cft === "1" ? { item: { ...entry.item, timber_cft: null, ...timberCftByCode.get(String(entry?.item?.item_code || entry?.order?.item?.item_code || "").trim().toLowerCase()) } } : {}),
-      order: entry?.order
+      order: !summary && entry?.order
         ? {
             ...entry.order,
             status: resolveQcOrderStatus(entry, entry.order),
