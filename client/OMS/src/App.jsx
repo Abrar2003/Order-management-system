@@ -21,7 +21,11 @@ const BrandScopeChoice = lazy(() => import("./pages/BrandScopeChoice"));
 const Home = lazy(() => import("./pages/Home"));
 const Orders = lazy(() => import("./pages/Orders"));
 const QCPage = lazy(() => import("./pages/QcPage"));
-const QcDetails = lazy(() => import("./pages/QcDetails"));
+const loadQcDetails = () => import("./pages/QcDetails");
+const QcDetails = lazy(loadQcDetails);
+if (/^\/qc\/[^/]+\/?$/.test(globalThis.window?.location?.pathname || "")) {
+  loadQcDetails().catch(() => {});
+}
 const Tests = lazy(() => import("./pages/Tests"));
 const OrdersByBrand = lazy(() => import("./pages/OrdersByBrand"));
 const Signup = lazy(() => import("./pages/Signup"));
