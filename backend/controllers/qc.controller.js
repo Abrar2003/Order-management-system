@@ -13136,27 +13136,100 @@ exports.downloadQcImages = async (req, res) => {
   }
 };
 
+const loadPreviousInspectedPoImages = async ({ qcData, user, itemCode }) => {
+  const previousImageHistory =
+    await findPreviousPoImageHistoryForItem({
+      qcDoc: qcData,
+      user,
+    });
+  return Promise.all(
+    previousImageHistory.map(async (historyEntry) => {
+      const record = historyEntry.qc_record;
+      const inspectionRecord = historyEntry.inspection_record;
+      const imageOwner = getPreviousPoHistoryOwner(historyEntry);
+      const rejectedImage = getSingleImageAsList(
+        imageOwner?.rejected_image,
+      )[0];
+
+      return {
+        qc_id: record?._id,
+        inspection_id: inspectionRecord?._id || null,
+        history_source: historyEntry.history_source,
+        order_id:
+          normalizeText(record?.order_meta?.order_id) ||
+          normalizeText(record?.order?.order_id),
+        brand:
+          normalizeText(record?.order_meta?.brand) ||
+          normalizeText(record?.order?.brand),
+        vendor:
+          normalizeText(record?.order_meta?.vendor) ||
+          normalizeText(record?.order?.vendor),
+        item_code: normalizeText(record?.item?.item_code || itemCode),
+        inspector: inspectionRecord?.inspector || record?.inspector || null,
+        inspection_date:
+          inspectionRecord?.inspection_date || inspectionRecord?.createdAt || "",
+        last_inspected_date:
+          inspectionRecord?.inspection_date ||
+          inspectionRecord?.createdAt ||
+          record?.last_inspected_date ||
+          "",
+        qc_images: await buildSignedQcImageList(
+          getImageListFromQc(imageOwner, "qc_images").filter(
+            hasStoredImageReference,
+          ),
+        ),
+        hardware_inspection: await buildSignedQcImageList(
+          getImageListFromQc(imageOwner, "hardware_inspection").filter(
+            hasStoredImageReference,
+          ),
+        ),
+        goods_not_ready_images: await buildSignedQcImageList(
+          getImageListFromQc(imageOwner, "goods_not_ready_images").filter(
+            hasStoredImageReference,
+          ),
+        ),
+        rejected_images: await buildSignedQcImageList(
+          getImageListFromQc(imageOwner, "rejected_images").filter(
+            hasStoredImageReference,
+          ),
+        ),
+        rejected_image: rejectedImage
+          ? {
+              ...rejectedImage,
+              ...(await buildSignedQcImage(rejectedImage)),
+            }
+          : null,
+      };
+    }),
+  );
+};
+
 exports.getQCById = async (req, res) => {
   try {
-    const qc = await QC.findById(req.params.id)
-      .populate("inspector", "name email role")
-      .populate("createdBy", "name email role")
-      .populate("request_history.inspector", "name email role")
-      .populate("request_history.createdBy", "name email role")
-      .populate("request_history.updated_by.user", "name email role")
-      .populate("updated_by.user", "name email role")
-      .populate({
-        path: "order",
-        match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
-      })
-      .populate({
-        path: "inspection_record",
-        options: { sort: { inspection_date: -1, createdAt: -1 } },
-        populate: [
-          { path: "inspector", select: "name email role" },
-          { path: "updated_by.user", select: "name email role" },
-        ],
-      });
+    const view = req.query?.view;
+    const query = QC.findById(req.params.id).populate({
+      path: "order",
+      match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
+    });
+    if (view === "previous_images") {
+      query.select("order order_id inspector item.item_code order_meta request_date last_inspected_date");
+    } else {
+      query.populate("inspector", "name email role")
+        .populate("createdBy", "name email role")
+        .populate("request_history.inspector", "name email role")
+        .populate("request_history.createdBy", "name email role")
+        .populate("request_history.updated_by.user", "name email role")
+        .populate("updated_by.user", "name email role")
+        .populate({
+          path: "inspection_record",
+          options: { sort: { inspection_date: -1, createdAt: -1 } },
+          populate: [
+            { path: "inspector", select: "name email role" },
+            { path: "updated_by.user", select: "name email role" },
+          ],
+        });
+    }
+    const qc = await query;
 
     if (!qc || !qc.order) {
       return res.status(404).json({ message: "QC record not found" });
@@ -13178,6 +13251,13 @@ exports.getQCById = async (req, res) => {
     const itemCode = normalizeText(
       qcData?.item?.item_code || qcData?.order?.item?.item_code || "",
     );
+    const photoHistoryUser = isQcUser
+      ? { ...req.user, qc_vendor_scope: [qc.order.vendor] }
+      : req.user;
+    if (view === "previous_images") {
+      const data = await loadPreviousInspectedPoImages({ qcData, user: photoHistoryUser, itemCode });
+      return res.json({ data });
+    }
     let itemMaster = itemCode
       ? await Item.findOne(
         applyDataAccessMatch(
@@ -13400,75 +13480,13 @@ exports.getQCById = async (req, res) => {
           : null,
       })),
     );
-    const previousImageHistory =
-      await findPreviousPoImageHistoryForItem({
-        qcDoc: qcData,
-        user: isQcUser ? { ...req.user, qc_vendor_scope: [qc.order.vendor] } : req.user,
-      });
     const itemReminders = await findItemRemindersForQc({
       qcDoc: qcData,
       user: req.user,
     });
-    const previousInspectedPoImages = await Promise.all(
-      previousImageHistory.map(async (historyEntry) => {
-        const record = historyEntry.qc_record;
-        const inspectionRecord = historyEntry.inspection_record;
-        const imageOwner = getPreviousPoHistoryOwner(historyEntry);
-        const rejectedImage = getSingleImageAsList(
-          imageOwner?.rejected_image,
-        )[0];
-
-        return {
-          qc_id: record?._id,
-          inspection_id: inspectionRecord?._id || null,
-          history_source: historyEntry.history_source,
-          order_id:
-            normalizeText(record?.order_meta?.order_id) ||
-            normalizeText(record?.order?.order_id),
-          brand:
-            normalizeText(record?.order_meta?.brand) ||
-            normalizeText(record?.order?.brand),
-          vendor:
-            normalizeText(record?.order_meta?.vendor) ||
-            normalizeText(record?.order?.vendor),
-          item_code: normalizeText(record?.item?.item_code || itemCode),
-          inspector: inspectionRecord?.inspector || record?.inspector || null,
-          inspection_date:
-            inspectionRecord?.inspection_date || inspectionRecord?.createdAt || "",
-          last_inspected_date:
-            inspectionRecord?.inspection_date ||
-            inspectionRecord?.createdAt ||
-            record?.last_inspected_date ||
-            "",
-          qc_images: await buildSignedQcImageList(
-            getImageListFromQc(imageOwner, "qc_images").filter(
-              hasStoredImageReference,
-            ),
-          ),
-          hardware_inspection: await buildSignedQcImageList(
-            getImageListFromQc(imageOwner, "hardware_inspection").filter(
-              hasStoredImageReference,
-            ),
-          ),
-          goods_not_ready_images: await buildSignedQcImageList(
-            getImageListFromQc(imageOwner, "goods_not_ready_images").filter(
-              hasStoredImageReference,
-            ),
-          ),
-          rejected_images: await buildSignedQcImageList(
-            getImageListFromQc(imageOwner, "rejected_images").filter(
-              hasStoredImageReference,
-            ),
-          ),
-          rejected_image: rejectedImage
-            ? {
-                ...rejectedImage,
-                ...(await buildSignedQcImage(rejectedImage)),
-              }
-            : null,
-        };
-      }),
-    );
+    const previousInspectedPoImages = view === "details"
+      ? []
+      : await loadPreviousInspectedPoImages({ qcData, user: photoHistoryUser, itemCode });
     const rejectedImageWithSignedUrl = qcData?.rejected_image
       ? await buildSignedQcImage(qcData.rejected_image)
       : null;

@@ -618,6 +618,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   const [transferInspectionRecord, setTransferInspectionRecord] = useState(null);
   const [inspectionRecordToUpdate, setInspectionRecordToUpdate] = useState(null);
   const [showQcImageGallery, setShowQcImageGallery] = useState(galleryOnly);
+  const [previousQcImages, setPreviousQcImages] = useState(null);
+  const [previousQcImagesError, setPreviousQcImagesError] = useState(false);
   const [showQcImageCarousel, setShowQcImageCarousel] = useState(false);
   const [qcImageCarouselZoom, setQcImageCarouselZoom] = useState(1);
   const [qcImageCarouselBaseSize, setQcImageCarouselBaseSize] = useState(null);
@@ -1443,9 +1445,9 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
             ]
           : []),
       ]);
-      const previousPoImages = (Array.isArray(qc?.previous_inspected_po_images)
-        ? qc.previous_inspected_po_images
-        : []
+      const previousPoImages = (galleryOnly
+        ? qc?.previous_inspected_po_images || []
+        : previousQcImages || []
       ).flatMap((record) => {
         const previousOrderId = String(record?.order_id || "").trim() || "Previous PO";
         const historySource = String(record?.history_source || "qc").trim();
@@ -1557,7 +1559,9 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       );
     },
     [
+      galleryOnly,
       id,
+      previousQcImages,
       qc?._id,
       qc?.goods_not_ready_images,
       qc?.hardware_inspection,
@@ -1964,7 +1968,10 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     const request = new AbortController();
     qcDetailsRequestRef.current = request;
     try {
-      const res = await api.get(`/qc/${encodeURIComponent(id)}`, { signal: request.signal });
+      const res = await api.get(`/qc/${encodeURIComponent(id)}`, {
+        params: galleryOnly ? undefined : { view: "details" },
+        signal: request.signal,
+      });
       if (!request.signal.aborted) setQc(res.data.data);
     } catch (err) {
       if (request.signal.aborted) return;
@@ -1975,6 +1982,22 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       if (!request.signal.aborted) setLoading(false);
     }
   }, [galleryOnly, id]);
+
+  useEffect(() => {
+    if (galleryOnly || !showQcImageGallery) return;
+    const request = new AbortController();
+    setPreviousQcImages(null);
+    setPreviousQcImagesError(false);
+    api.get(`/qc/${encodeURIComponent(id)}`, {
+      params: { view: "previous_images" },
+      signal: request.signal,
+    }).then(({ data }) => {
+      if (!request.signal.aborted) setPreviousQcImages(data.data || []);
+    }).catch(() => {
+      if (!request.signal.aborted) setPreviousQcImagesError(true);
+    });
+    return () => request.abort();
+  }, [galleryOnly, id, showQcImageGallery]);
 
   const fetchQcTests = useCallback(async () => {
     if (activeQcId.current !== id) return;
@@ -2516,16 +2539,11 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     }
   }, [canApproveInspectionRecords, fetchQcDetails, id]);
 
-  const handleOpenQcImageGallery = useCallback((index = 0) => {
-    if (qcImages.length === 0) return;
-    const nextIndex = Math.min(
-      Math.max(Number(index) || 0, 0),
-      qcImages.length - 1,
-    );
-    setActiveQcImageIndex(nextIndex);
+  const handleOpenQcImageGallery = useCallback(() => {
+    setActiveQcImageIndex(0);
     setShowQcImageCarousel(false);
     setShowQcImageGallery(true);
-  }, [qcImages.length]);
+  }, []);
 
   const handleCloseQcImageGallery = useCallback(() => {
     if (onCloseGallery) {
@@ -2534,6 +2552,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     }
     setShowQcImageCarousel(false);
     setShowQcImageGallery(false);
+    setPreviousQcImages(null);
+    setPreviousQcImagesError(false);
   }, [onCloseGallery]);
 
   const handleOpenQcImageCarousel = useCallback((index = 0) => {
@@ -2714,7 +2734,6 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
 
   useEffect(() => {
     if (qcImages.length === 0) {
-      if (!galleryOnly) setShowQcImageGallery(false);
       setShowQcImageCarousel(false);
       setActiveQcImageIndex(0);
       setSelectedQcImageIds([]);
@@ -2724,7 +2743,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     if (activeQcImageIndex > qcImages.length - 1) {
       setActiveQcImageIndex(0);
     }
-  }, [activeQcImageIndex, galleryOnly, qcImages.length]);
+  }, [activeQcImageIndex, qcImages.length]);
 
   useEffect(() => {
     if (!showQcImageGallery) return;
@@ -3483,13 +3502,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                 <button
                   type="button"
                   className="btn btn-outline-secondary btn-sm rounded-pill"
-                  onClick={() => handleOpenQcImageGallery(0)}
-                  disabled={qcImages.length === 0}
-                  title={
-                    qcImages.length > 0
-                      ? `Open ${qcImages.length} QC image${qcImages.length === 1 ? "" : "s"}`
-                      : "No QC images uploaded yet."
-                  }
+                  onClick={handleOpenQcImageGallery}
                 >
                   QC images
                 </button>
@@ -3599,13 +3612,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                 <button
                   type="button"
                   className="btn btn-outline-secondary btn-sm rounded-pill"
-                  onClick={() => handleOpenQcImageGallery(0)}
-                  disabled={qcImages.length === 0}
-                  title={
-                    qcImages.length > 0
-                      ? `Open ${qcImages.length} QC image${qcImages.length === 1 ? "" : "s"}`
-                      : "No QC images uploaded yet."
-                  }
+                  onClick={handleOpenQcImageGallery}
                 >
                   Open QC Image Gallery
                 </button>
@@ -3616,7 +3623,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                 </div>
               ) : (
                 <div className="small text-muted">
-                  No QC images uploaded yet.
+                  Open the gallery to check for photos from previous POs.
                 </div>
               )}
             </section>
@@ -4331,7 +4338,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
 
       </>}
 
-      {showQcImageGallery && (galleryOnly || activeQcImage) && (
+      {showQcImageGallery && (
         <div
           className="qc-image-gallery-backdrop"
           role="dialog"
@@ -4351,6 +4358,13 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                     ? `${visibleQcImages.length} of ${qcImages.length} image${qcImages.length === 1 ? "" : "s"} with comments`
                     : `${qcImages.length} image${qcImages.length === 1 ? "" : "s"} available`}
                 </div>
+                {!galleryOnly && previousQcImages === null && (
+                  <div role="status" className="small text-muted">
+                    {previousQcImagesError
+                      ? "Previous PO photos could not be loaded. Reopen the gallery to retry."
+                      : "Loading previous PO photos…"}
+                  </div>
+                )}
                 {selectedQcImages.length > 0 && (
                   <div className="small text-muted">
                     {`${selectedQcImages.length} selected`}
@@ -4431,7 +4445,9 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                 <div className="qc-image-gallery-empty-state">
                   {showOnlyCommentedQcImages
                     ? "No QC images with comments found."
-                    : "No QC images found."}
+                    : !galleryOnly && previousQcImages === null
+                      ? "No photos for this PO."
+                      : "No QC images found."}
                 </div>
               ) : (
                 <div className="qc-image-gallery-accordion-list">

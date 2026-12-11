@@ -26,6 +26,7 @@ const server = http.createServer((req, res) => {
     page.on("pageerror", (error) => errors.push(error.message));
     const user = { _id: "aaaaaaaaaaaaaaaaaaaaaaaa", role: "super_admin", name: "AQL reviewer" };
     const qcListViews = [];
+    const qcDetailViews = [];
     const qc = {
       _id: "bbbbbbbbbbbbbbbbbbbbbbbb", request_type: "AQL", request_date: "2026-10-14", inspector: user,
       order_meta: { order_id: "PO-AQL", vendor: "Vendor", brand: "Brand" },
@@ -45,7 +46,15 @@ const server = http.createServer((req, res) => {
       const respond = (body) => request.respond({ status: 200, contentType: "application/json", headers: { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" }, body: JSON.stringify(body) });
       if (request.method() === "OPTIONS") return respond({});
       if (route.startsWith("/auth/")) return respond({ user, data: [] });
-      if (route === `/qc/${qc._id}`) return respond({ data: qc });
+      if (route === `/qc/${qc._id}`) {
+        const view = url.searchParams.get("view");
+        qcDetailViews.push(view);
+        if (view === "previous_images") return respond({ data: [{
+          qc_id: "ffffffffffffffffffffffff", order_id: "PO-PREVIOUS", inspection_date: "2026-10-09",
+          qc_images: [{ key: "previous-qc-image", originalName: "previous-qc.jpg" }],
+        }] });
+        return respond({ data: qc });
+      }
       if (route === "/qc/list") {
         qcListViews.push(url.searchParams.get("view"));
         return respond({ data: [qc], pagination: { totalPages: 1, totalRecords: 1 }, filters: {} });
@@ -104,6 +113,12 @@ const server = http.createServer((req, res) => {
     assert.equal(qcListViews.at(-1), "summary");
     await page.click(".qc-list-row-actions button");
     await page.waitForFunction((qcId) => location.pathname === `/qc/${qcId}`, {}, qc._id);
+    await page.waitForSelector(".qc-details-record-table");
+    assert.equal(qcDetailViews.at(-1), "details");
+    assert.ok(!qcDetailViews.includes("previous_images"));
+    await page.click('::-p-text(Open QC Image Gallery)');
+    await page.waitForFunction(() => document.querySelector('.qc-image-gallery-modal')?.textContent.includes('PO-PREVIOUS'));
+    assert.equal(qcDetailViews.at(-1), "previous_images");
     assert.deepEqual(errors, []);
     console.log("AQL and normal inspection columns, sample quantities, update-modal exclusion, and desktop/mobile layouts passed.");
   } finally {

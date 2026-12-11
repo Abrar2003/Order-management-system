@@ -7,6 +7,19 @@ const instance = axios.create({
 
 let refreshRequest = null;
 
+const qcStartupRead = (config = {}) =>
+  config.method === "get" &&
+  /^\/qc(?:\/|$)/.test(globalThis.window?.location?.pathname || "") &&
+  (/^\/(?:auth\/me|permissions\/me|qc\/list|tests\/qc\/[a-f0-9]{24})$/i.test(config.url) ||
+    (/^\/qc\/[a-f0-9]{24}$/i.test(config.url) && config.params?.view === "details"));
+
+const transientGatewayStatuses = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
+
+instance.interceptors.request.use((config) => {
+  if (qcStartupRead(config) && !config.timeout) config.timeout = 6000;
+  return config;
+});
+
 const VENDOR_SINGLE_KEYS = new Set(["vendor"]);
 const VENDOR_ARRAY_KEYS = new Set(["vendors", "uploaded_vendors", "vendor_options"]);
 const BINARY_RESPONSE_TYPES = new Set(["arraybuffer", "blob", "document", "stream"]);
@@ -104,6 +117,16 @@ instance.interceptors.response.use(
   },
   async (err) => {
     const originalRequest = err.config || {};
+
+    if (
+      !originalRequest._qcReadRetried &&
+      !originalRequest.signal?.aborted &&
+      qcStartupRead(originalRequest) &&
+      (err.code === "ERR_NETWORK" || err.code === "ECONNABORTED" ||
+        transientGatewayStatuses.has(err.response?.status))
+    ) {
+      return instance({ ...originalRequest, _qcReadRetried: true });
+    }
 
     if (
       err.response?.status === 401 &&
