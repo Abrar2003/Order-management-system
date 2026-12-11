@@ -25,13 +25,13 @@ Weight Colli use the values entered in the chair template.
 | Finish | Saved finish when present, otherwise treatment and enabled component finishes |
 | Maintenance | Maintenance → Maintenance |
 | Carrying capacity | Storage → Carrying Capacity, exported in kg on the Cabinets sheet |
+| Height up until bottom of tabletop | The Table clearance field in Sizes, previously called Leg Clearance From Floor. Older PIMS underside height is used if the clearance is blank. |
 | Cabinet nett weight and dimensions | Existing item net weight and measurements. Depth uses the stored length. |
 | Package size and weight | Existing box dimensions in `L x W x H` format and box gross weight |
 
 Numbered box remarks keep their colli slots when an earlier box is missing.
 When no boxes are numbered, their saved order supplies the three slots. Size
-values use the stored units (cm and kg). Table underside height and leg distance
-are exported for Dining Tables.
+values use the stored units (cm and kg). Leg distance is exported for Dining Tables.
 
 `npm run update:product-type-pims-fields` from `backend` adds the editable
 fields to existing active Table and Cabinet templates. The deploy script runs

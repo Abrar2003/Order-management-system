@@ -1,5 +1,6 @@
 const XLSX = require("xlsx");
 const { normalizeTemplateKey } = require("./productTypeTemplates");
+const { TABLETOP_CLEARANCE } = require("./productTypePimsFields");
 
 const ARTICLE_HEADERS = [
   "Article number", "Article name", "Season", "Color", "Material", "Finish", "Maintenance",
@@ -10,7 +11,7 @@ const PACKAGE_HEADERS = [
 ];
 const PIMS_HEADERS = [
   ...ARTICLE_HEADERS, "Length", "Width", "Height", "Thickness of tabletop",
-  "Height up until bottom of tabletop", "Distance between legs", "KD",
+  TABLETOP_CLEARANCE.label, "Distance between legs", "KD",
   ...PACKAGE_HEADERS,
 ];
 const CABINET_PIMS_HEADERS = [
@@ -139,11 +140,12 @@ const buildPimsRow = (row) => {
   }
 
   const dining = text(value("sub_product_type") || row.sub_product_type).toLowerCase() === "dining table";
+  const clearance = value(TABLETOP_CLEARANCE.key);
   return [
     ...articleValues,
     article?.L ?? "", article?.B ?? "", article?.H ?? "",
     value("table_top_thickness"),
-    dining ? value("height_to_underside") : "",
+    clearance === "" ? value("height_to_underside") : clearance,
     dining ? value("distances_between_legs") || dimensions(
       (specs.item_sizes || []).find((entry) => entry.remark === "leg_distance"),
     ) : "",

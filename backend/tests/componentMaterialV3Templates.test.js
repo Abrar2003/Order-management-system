@@ -68,3 +68,27 @@ test("existing Table and Cabinet templates get PIMS fields and preserve existing
     assert.equal(group("pims").fields.length, 0);
   }
 });
+
+test("Table uses the same clearance field with the new label and both import headings", async () => {
+  const template = new ProductTypeTemplate({
+    key: "table", label: "Table", groups: [{ key: "sizes", label: "Sizes", fields: [{
+      key: "leg_clearance_from_floor", label: "Leg Clearance From Floor",
+      input_type: "number", value_type: "number", unit: "cm",
+      source_headers: ["Leg Cleance distance from Floor"],
+    }] }],
+  });
+  const existingId = template.groups[0].fields[0]._id;
+  assert.equal(applyProductTypePimsFields(template), true);
+  assert.equal(applyProductTypePimsFields(template), false);
+  await template.validate();
+  const [clearance] = template.groups[0].fields;
+  assert.equal(template.groups[0].fields.length, 1);
+  assert.deepEqual(clearance._id, existingId);
+  assert.equal(clearance.key, "leg_clearance_from_floor");
+  assert.equal(clearance.unit, "cm");
+  assert.equal(clearance.label, "Height up until bottom of tabletop");
+  assert.deepEqual([...clearance.source_headers], [
+    "Leg Cleance distance from Floor", "Leg Clearance From Floor", "Leg Clearance From Ground",
+    "Height up until bottom of tabletop",
+  ]);
+});

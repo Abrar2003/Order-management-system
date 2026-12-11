@@ -46,7 +46,7 @@ test("PIMS workbook matches all image headings, preserving codes, colli slots, a
   assert.deepEqual(table, original);
 });
 
-test("PIMS uses existing fallbacks without turning maintenance flags or clearance into instructions", () => {
+test("PIMS uses saved leg clearance for non-Dining Tables and keeps maintenance text separate", () => {
   const row = buildPimsRow({
     code: "001", description: "Coffee table", kd: false,
     pd_item_sizes: [{ remark: "item", L: 0, B: 50, H: 40 }],
@@ -64,12 +64,18 @@ test("PIMS uses existing fallbacks without turning maintenance flags or clearanc
   assert.equal(row[5], "Lacquered, Wire Brush");
   assert.equal(row[6], "");
   assert.equal(row[7], 0);
-  assert.equal(row[11], "");
+  assert.equal(row[11], 38);
   assert.equal(row[12], "");
   assert.equal(row[13], "Yes");
   assert.equal(row[14], "110 x 60 x 10");
   assert.equal(row[17], 0);
   assert.deepEqual(buildPimsRow({}).slice(14), ["", "", "", "", "", ""]);
+});
+
+test("current tabletop clearance takes precedence over the old PIMS height, including zero", () => {
+  const table = diningTable();
+  table.product_specs.fields.push({ key: "leg_clearance_from_floor", value_type: "number", value_number: 0 });
+  assert.equal(buildPimsRow(table)[11], 0);
 });
 
 test("PIMS ignores not-applicable materials and keeps spreadsheet text as text", () => {
