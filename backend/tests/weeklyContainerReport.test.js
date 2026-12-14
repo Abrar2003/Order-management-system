@@ -14,7 +14,7 @@ test("container PDFs include both ETA boundaries and omit missing or out-of-week
   const week = getContainerEtaWeek("2027-01-01");
   const rows = [
     { container: "OUT-BEFORE", shipping_ETA: "2026-12-27", shipping_date: "2026-12-28" },
-    { container: "IN-MONDAY", shipping_ETA: "2026-12-28", shipping_date: "2026-11-18", vendor: "Wood & <Co>", total_cbm: 68.36 },
+    { container: "IN-MONDAY", shipping_ETA: "2026-12-28", shipping_date: "2026-11-18", vendor: "Wood & <Co>", country: "Trinidad & Tobago", total_cbm: 68.36 },
     { container: "IN-SUNDAY", shipping_ETA: "2027-01-03" },
     { container: "OUT-AFTER", shipping_ETA: "2027-01-04" },
     { container: "OUT-MISSING", shipping_ETA: null },
@@ -23,33 +23,59 @@ test("container PDFs include both ETA boundaries and omit missing or out-of-week
   assert.equal(landscape, false);
   assert.equal(format, "A4");
   assert.match(html, /28 Dec 2026 - 03 Jan 2027/);
-  assert.match(html, /IN-MONDAY[\s\S]*Wood &amp; &lt;Co&gt;[\s\S]*18 Nov 2026[\s\S]*68\.36[\s\S]*IN-SUNDAY/);
+  assert.match(html, /<th>Country<\/th>/);
+  assert.match(html, /IN-MONDAY[\s\S]*Wood &amp; &lt;Co&gt;<\/td><td>Trinidad &amp; Tobago<\/td>[\s\S]*18 Nov 2026[\s\S]*68\.36/);
+  assert.match(html, /IN-SUNDAY<\/td><td><\/td><td><\/td><td>-<\/td>/);
   assert.doesNotMatch(html, /OUT-/);
-  assert.match(buildWeeklyContainerReport([], week).html, /No containers have an ETA in this week/);
+  assert.match(buildWeeklyContainerReport([], week).html, /colspan="8">No containers have an ETA in this week/);
 });
 
-test("weekly export matches any selected brand and keeps the full container", async (t) => {
+test("container country filtering and weekly exports keep mixed-country containers whole", async (t) => {
   const Order = require("../models/order.model");
   const Sample = require("../models/sample.model");
+  const Vendor = require("../models/vendor.model");
   const pdfRenderer = require("../services/pdfRenderer");
   t.mock.method(pdfRenderer, "renderPdf", async ({ html }) => html);
-  const { exportWeeklyContainerReport } = require("../controllers/order.controller");
+  const { exportWeeklyContainerReport, getContainersDb } = require("../controllers/order.controller");
 
-  const order = (order_id, brand, container) => ({
-    order_id, brand, status: "Shipped", vendor: "Vendor", quantity: 5,
-    shipment: [{ container, quantity: 5, stuffing_date: "2026-12-20", shipping_ETA: "2026-12-28" }],
+  const shipment = (container, quantity) => ({
+    container, quantity, stuffing_date: "2026-12-20", shipping_ETA: "2026-12-28",
+  });
+  const order = (order_id, brand, vendor, container) => ({
+    order_id, brand, status: "Shipped", vendor, quantity: 5,
+    shipment: [shipment(container, 5)],
   });
   const query = (rows) => ({
     select() { return this; }, populate() { return this; }, sort() { return this; },
     lean: async () => rows,
   });
   t.mock.method(Order, "find", () => query([
-    order("PO-1", "By Boo", "MIXED"),
-    order("PO-2", "Eleonora", "MIXED"),
-    order("PO-3", "Giga", "GIGA-ONLY"),
-    order("PO-4", "Isaa", "ISAA-ONLY"),
+    order("PO-1", "By Boo", { name: "Vendor A", country: "India" }, "MIXED"),
+    order("PO-2", "Eleonora", " Legacy   Vendor ", "MIXED"),
+    order("PO-3", "Giga", { name: "Vendor B", country: "Vietnam" }, "GIGA-ONLY"),
+    order("PO-4", "Isaa", { name: "Vendor C" }, "ISAA-ONLY"),
   ]));
-  t.mock.method(Sample, "find", () => query([]));
+  const vendorId = "62b75a3ec0b1ad43a25871b4";
+  t.mock.method(Sample, "find", () => query([{
+    brand: "By Boo",
+    vendor: [{ name: "Sample Vendor", vendor_id: vendorId }, { name: "Vendor A", country: "india" }],
+    shipment: [shipment("MIXED", 2)],
+  }]));
+  t.mock.method(Vendor, "find", () => query([
+    { name: "Legacy Vendor", country: "Vietnam" },
+    { _id: vendorId, name: "Renamed Sample Vendor", country: "Indonesia" },
+  ]));
+  t.mock.method(Order, "distinct", async () => ["By Boo", "Eleonora", "Giga", "Isaa"]);
+  t.mock.method(Sample, "distinct", async () => ["By Boo"]);
+
+  const listResponse = { status() { return this; }, json(body) { this.body = body; } };
+  await getContainersDb({ query: { country: " indonesia " }, user: { role: "admin" } }, listResponse);
+  assert.deepEqual(listResponse.body.filters.countries, ["India", "Indonesia", "Vietnam"]);
+  assert.deepEqual(listResponse.body.data.map((row) => row.container), ["MIXED"]);
+  assert.equal(listResponse.body.data[0].total_quantity, 12);
+  assert.equal(listResponse.body.data[0].country, "India, Indonesia, Vietnam");
+  assert.equal(listResponse.body.summary.total, 1);
+
   const res = { attachment() { return this; }, send(html) { this.html = html; } };
   await exportWeeklyContainerReport({
     query: { date: "2026-12-29", brand: ["By Boo", "Giga"] }, user: { role: "admin" },
@@ -57,6 +83,8 @@ test("weekly export matches any selected brand and keeps the full container", as
 
   assert.match(res.html, /By Boo, Giga/);
   assert.match(res.html, /MIXED<\/td><td>By Boo, Eleonora<\/td>/);
+  assert.match(res.html, /<td>India, Indonesia, Vietnam<\/td>/);
+  assert.match(res.html, /<td>Vietnam<\/td>/);
   assert.match(res.html, /GIGA-ONLY/);
   assert.doesNotMatch(res.html, /ISAA-ONLY/);
 

@@ -104,9 +104,13 @@ const {
 } = require("../services/wasabiStorage.service");
 const {
   buildVendorFilter,
+  buildVendorNameMap,
   buildVendorsArrayFilter,
+  getVendorCountry,
+  getVendorId,
   getVendorName,
   normalizeVendorDisplayList,
+  normalizeVendorName,
 } = require("../helpers/vendorRef");
 const {
   findPendingAdminReminderWarnings,
@@ -3939,7 +3943,7 @@ const buildSampleShipmentMatch = ({
   return match;
 };
 
-const mapSamplesToShipmentRows = (samples = []) =>
+const mapSamplesToShipmentRows = (samples = [], includeVendorRefs = false) =>
   samples.flatMap((sample) => {
     const shipmentEntries = Array.isArray(sample?.shipment)
       ? sample.shipment
@@ -3958,6 +3962,7 @@ const mapSamplesToShipmentRows = (samples = []) =>
         order_id: "Sample",
         brand: sample?.brand || "",
         vendor: vendorLabel,
+        ...(includeVendorRefs ? { vendor_refs: [sample?.vendor].flat() } : {}),
         ETD: null,
         order_date: sample?.createdAt || null,
         updatedAt: sample?.updatedAt || null,
@@ -4056,6 +4061,7 @@ const getShipmentSortValue = (row, sortBy) => {
 
 const getShipmentDataset = async ({
   brand,
+  includeVendorRefs = false,
   vendor,
   orderId,
   itemCode,
@@ -4213,7 +4219,7 @@ const getShipmentDataset = async ({
 
   const rows = [
     ...mapOrdersToShipmentRows(derivedOrders),
-    ...mapSamplesToShipmentRows(samples),
+    ...mapSamplesToShipmentRows(samples, includeVendorRefs),
   ];
 
   const normalizedContainer = normalizeFilterValue(container);
@@ -4355,11 +4361,36 @@ const getShipmentDataset = async ({
   };
 };
 
+const getShipmentVendorRefs = (row) => row.vendor_refs ?? [row.vendor];
+
+const buildShipmentVendorCountryLookup = async (rows) => {
+  const needsVendorLookup = rows.some((row) =>
+    getShipmentVendorRefs(row).some((vendor) =>
+      !getVendorCountry(vendor) && (getVendorId(vendor) || getVendorName(vendor)),
+    ),
+  );
+  const vendors = needsVendorLookup
+    ? await Vendor.find({ deleted_at: null }).select("_id name country").lean()
+    : [];
+  const vendorById = new Map(vendors.map((vendor) => [getVendorId(vendor), vendor]));
+  const { map: vendorByName } = buildVendorNameMap(vendors);
+  return (vendor) => {
+    const snapshotCountry = getVendorCountry(vendor);
+    if (snapshotCountry) return snapshotCountry;
+    const vendorId = getVendorId(vendor);
+    const vendorEntry = vendorId
+      ? vendorById.get(vendorId)
+      : vendorByName.get(normalizeVendorName(getVendorName(vendor)));
+    return getVendorCountry(vendorEntry);
+  };
+};
+
 const getContainerDataset = async ({
   brand,
   reportBrands = [],
   includeItemDetails = false,
   vendor,
+  country,
   container,
   checked_status,
   fromDate,
@@ -4369,6 +4400,7 @@ const getContainerDataset = async ({
   const shipmentData = await getShipmentDataset({
     brand,
     vendor,
+    includeVendorRefs: true,
     container,
     fromDate,
     toDate,
@@ -4377,17 +4409,20 @@ const getContainerDataset = async ({
     user,
   });
 
+  const shipmentRows = shipmentData.rows.filter((row) => String(row?.container || "").trim());
+  const getShipmentVendorCountry = await buildShipmentVendorCountryLookup(shipmentRows);
   const groupedByContainer = new Map();
+  const countriesByKey = new Map();
 
-  for (const row of shipmentData.rows) {
+  for (const row of shipmentRows) {
     const containerNumber = String(row?.container || "").trim();
-    if (!containerNumber) continue;
     const containerKey = containerNumber.toLowerCase();
 
     const existingGroup = groupedByContainer.get(containerKey) || {
       container: containerNumber,
       brandSet: new Set(),
       vendorSet: new Set(),
+      countryKeys: new Set(),
       shipping_date: null,
       stuffingDateSet: new Set(),
       invoiceSet: new Set(),
@@ -4420,6 +4455,13 @@ const getContainerDataset = async ({
 
     if (brandValue) existingGroup.brandSet.add(brandValue);
     if (vendorValue) existingGroup.vendorSet.add(vendorValue);
+    for (const vendorRef of getShipmentVendorRefs(row)) {
+      const vendorCountry = getShipmentVendorCountry(vendorRef);
+      if (!vendorCountry) continue;
+      const countryKey = vendorCountry.toLowerCase();
+      if (!countriesByKey.has(countryKey)) countriesByKey.set(countryKey, vendorCountry);
+      existingGroup.countryKeys.add(countryKey);
+    }
     existingGroup.stuffingDateSet.add(stuffingDateValue);
     existingGroup.invoiceSet.add(
       normalizeShipmentInvoiceNumber(row?.invoice_number),
@@ -4446,7 +4488,9 @@ const getContainerDataset = async ({
     groupedByContainer.set(containerKey, existingGroup);
   }
 
+  const countryKey = normalizeFilterValue(country)?.toLowerCase();
   let rows = Array.from(groupedByContainer.values())
+    .filter((group) => !countryKey || group.countryKeys.has(countryKey))
     .filter((group) => !reportBrands.length || reportBrands.some((brand) => group.brandSet.has(brand)))
     .map((group) => {
       const commonValue = (values) =>
@@ -4454,6 +4498,9 @@ const getContainerDataset = async ({
       const shipmentCount = Number(group.shipment_count || 0);
       const checkedCount = Number(group.checked_count || 0);
       const brands = normalizeDistinctValues(Array.from(group.brandSet));
+      const countries = normalizeDistinctValues(
+        Array.from(group.countryKeys, (key) => countriesByKey.get(key)),
+      );
       const checkedStatus =
         shipmentCount > 0 && checkedCount >= shipmentCount
           ? "Checked"
@@ -4468,6 +4515,7 @@ const getContainerDataset = async ({
         vendor:
           normalizeDistinctValues(Array.from(group.vendorSet)).join(", ") ||
           "N/A",
+        country: countries.join(", "),
         shipping_date: group.shipping_date || null,
         common_shipping_date: commonValue(group.stuffingDateSet),
         invoice_number: commonValue(group.invoiceSet),
@@ -4520,6 +4568,7 @@ const getContainerDataset = async ({
     filters: {
       brands: shipmentData.filters.brands,
       vendors: shipmentData.filters.vendors,
+      countries: normalizeDistinctValues(Array.from(countriesByKey.values())),
       containers: shipmentData.filters.containers,
       from_date: shipmentData.filters.from_date,
       to_date: shipmentData.filters.to_date,
@@ -11085,6 +11134,7 @@ exports.getContainersDb = async (req, res) => {
       brand: req.query.brand,
       includeItemDetails: req.query.include_item_details === "true",
       vendor: req.query.vendor,
+      country: req.query.country,
       container: req.query.container ?? req.query.container_number,
       checked_status: req.query.checked_status,
       fromDate:

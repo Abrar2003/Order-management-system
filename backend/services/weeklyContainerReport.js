@@ -45,14 +45,14 @@ const buildWeeklyContainerReport = (rows, { start, end, brands = [] }, now = new
         <section>
           <h2>Shipment register</h2>
           <table>
-            <colgroup><col style="width:89pt"><col style="width:59pt"><col style="width:138pt"><col style="width:68pt"><col style="width:68pt"><col style="width:65pt"><col></colgroup>
-            <thead><tr><th>Container</th><th>Brand</th><th>Vendor</th><th>Shipping date</th><th>ETD</th><th>ETA</th><th>CBM (m³)</th></tr></thead>
+            <colgroup><col style="width:80pt"><col style="width:50pt"><col style="width:93pt"><col style="width:68pt"><col style="width:68pt"><col style="width:61pt"><col style="width:61pt"><col></colgroup>
+            <thead><tr><th>Container</th><th>Brand</th><th>Vendor</th><th>Country</th><th>Shipping date</th><th>ETD</th><th>ETA</th><th>CBM (m³)</th></tr></thead>
             <tbody>${matchingRows.length ? matchingRows.map((row) => `
               <tr>
-                <td>${escapeHtml(row.container)}</td><td>${escapeHtml(row.brand)}</td><td>${escapeHtml(row.vendor)}</td>
+                <td>${escapeHtml(row.container)}</td><td>${escapeHtml(row.brand)}</td><td>${escapeHtml(row.vendor)}</td><td>${escapeHtml(row.country || "-")}</td>
                 <td>${formatDay(row.shipping_date)}</td><td>${formatDay(row.shipping_ETD)}</td><td>${formatDay(row.shipping_ETA)}</td>
                 <td>${Number(row.total_cbm ?? 0).toFixed(2)}</td>
-              </tr>`).join("") : '<tr><td colspan="7">No containers have an ETA in this week.</td></tr>'}</tbody>
+              </tr>`).join("") : '<tr><td colspan="8">No containers have an ETA in this week.</td></tr>'}</tbody>
           </table>
         </section>
       </article>`,

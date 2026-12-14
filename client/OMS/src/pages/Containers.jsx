@@ -89,6 +89,10 @@ const Containers = () => {
   const [draftBrandFilter, setDraftBrandFilter] = useState(() =>
     normalizeFilterParam(searchParams.get("brand"), "all"),
   );
+  const [countryFilter, setCountryFilter] = useState(() =>
+    normalizeFilterParam(searchParams.get("country")),
+  );
+  const [draftCountryFilter, setDraftCountryFilter] = useState(countryFilter);
   const [checkedStatusFilter, setCheckedStatusFilter] = useState(() =>
     normalizeFilterParam(searchParams.get("checked_status"), "all"),
   );
@@ -113,6 +117,7 @@ const Containers = () => {
     brands: [],
     weeklyReportBrands: [],
     vendors: [],
+    countries: [],
     containers: [],
   });
   const [sortBy, setSortBy] = useState("shippingEtd");
@@ -161,6 +166,7 @@ const Containers = () => {
           container: containerSearch,
           vendor: vendorFilter,
           brand: brandFilter,
+          country: countryFilter,
           checked_status: checkedStatusFilter,
           from_date: fromDateFilter,
           to_date: toDateFilter,
@@ -180,6 +186,9 @@ const Containers = () => {
         vendors: Array.isArray(response?.data?.filters?.vendors)
           ? response.data.filters.vendors
           : [],
+        countries: Array.isArray(response?.data?.filters?.countries)
+          ? response.data.filters.countries
+          : [],
         containers: Array.isArray(response?.data?.filters?.containers)
           ? response.data.filters.containers
           : [],
@@ -192,12 +201,13 @@ const Containers = () => {
         brands: [],
         weeklyReportBrands: [],
         vendors: [],
+        countries: [],
         containers: [],
       });
     } finally {
       setLoading(false);
     }
-  }, [brandFilter, checkedStatusFilter, containerSearch, fromDateFilter, toDateFilter, vendorFilter]);
+  }, [brandFilter, checkedStatusFilter, containerSearch, countryFilter, fromDateFilter, toDateFilter, vendorFilter]);
 
   useEffect(() => {
     fetchContainers();
@@ -208,6 +218,7 @@ const Containers = () => {
     const nextContainerSearch = normalizeSearchParam(searchParams.get("container"));
     const nextVendorFilter = normalizeFilterParam(searchParams.get("vendor"), "all");
     const nextBrandFilter = normalizeFilterParam(searchParams.get("brand"), "all");
+    const nextCountryFilter = normalizeFilterParam(searchParams.get("country"));
     const nextCheckedStatusFilter = normalizeFilterParam(searchParams.get("checked_status"), "all");
     const nextFromDateFilter = normalizeDateParam(
       searchParams.get("from_date") || searchParams.get("fromDate"),
@@ -234,6 +245,8 @@ const Containers = () => {
     setDraftBrandFilter((prev) =>
       prev === nextBrandFilter ? prev : nextBrandFilter,
     );
+    setCountryFilter(nextCountryFilter);
+    setDraftCountryFilter(nextCountryFilter);
     setCheckedStatusFilter((prev) =>
       prev === nextCheckedStatusFilter ? prev : nextCheckedStatusFilter,
     );
@@ -265,6 +278,7 @@ const Containers = () => {
     if (containerValue) next.set("container", containerValue);
     if (vendorFilter && vendorFilter !== "all") next.set("vendor", vendorFilter);
     if (brandFilter && brandFilter !== "all") next.set("brand", brandFilter);
+    if (countryFilter !== "all") next.set("country", countryFilter);
     if (checkedStatusFilter && checkedStatusFilter !== "all") next.set("checked_status", checkedStatusFilter);
     if (fromDateFilter) next.set("from_date", fromDateFilter);
     if (toDateFilter) next.set("to_date", toDateFilter);
@@ -276,6 +290,7 @@ const Containers = () => {
     brandFilter,
     checkedStatusFilter,
     containerSearch,
+    countryFilter,
     fromDateFilter,
     searchParams,
     setSearchParams,
@@ -359,6 +374,7 @@ const Containers = () => {
     setContainerSearch(normalizeSearchParam(draftContainerSearch));
     setVendorFilter(normalizeFilterParam(draftVendorFilter, "all"));
     setBrandFilter(normalizeFilterParam(draftBrandFilter, "all"));
+    setCountryFilter(normalizeFilterParam(draftCountryFilter));
     setCheckedStatusFilter(normalizeFilterParam(draftCheckedStatusFilter, "all"));
     setFromDateFilter(normalizeDateParam(draftFromDateFilter));
     setToDateFilter(normalizeDateParam(draftToDateFilter));
@@ -368,12 +384,14 @@ const Containers = () => {
     setDraftContainerSearch("");
     setDraftVendorFilter("all");
     setDraftBrandFilter("all");
+    setDraftCountryFilter("all");
     setDraftCheckedStatusFilter("all");
     setDraftFromDateFilter("");
     setDraftToDateFilter("");
     setContainerSearch("");
     setVendorFilter("all");
     setBrandFilter("all");
+    setCountryFilter("all");
     setCheckedStatusFilter("all");
     setFromDateFilter("");
     setToDateFilter("");
@@ -437,7 +455,7 @@ const Containers = () => {
         <div className="card om-card mb-3">
           <div className="card-body">
             <form className="row g-2 align-items-end" onSubmit={handleApplyFilters}>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">Search by Container</label>
                 <input
                   type="text"
@@ -453,7 +471,7 @@ const Containers = () => {
                   ))}
                 </datalist>
               </div>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">Filter by Vendor</label>
                 <select
                   className="form-select"
@@ -468,7 +486,7 @@ const Containers = () => {
                   ))}
                 </select>
               </div>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">Filter by Brand</label>
                 <select
                   className="form-select"
@@ -483,7 +501,24 @@ const Containers = () => {
                   ))}
                 </select>
               </div>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
+                <label className="form-label" htmlFor="containers-page-country">Filter by Country</label>
+                <select
+                  id="containers-page-country"
+                  className="form-select"
+                  value={draftCountryFilter}
+                  onChange={(event) => setDraftCountryFilter(event.target.value)}
+                >
+                  <option value="all">All Countries</option>
+                  {draftCountryFilter !== "all" && !filterOptions.countries.includes(draftCountryFilter) && (
+                    <option value={draftCountryFilter}>{draftCountryFilter}</option>
+                  )}
+                  {filterOptions.countries.map((country) => (
+                    <option key={country} value={country}>{country}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">Checked Status</label>
                 <select
                   className="form-select"
@@ -496,7 +531,7 @@ const Containers = () => {
                   <option value="checking pending">Checking Pending</option>
                 </select>
               </div>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">From Date</label>
                 <input
                   type="date"
@@ -507,7 +542,7 @@ const Containers = () => {
                   }
                 />
               </div>
-              <div className="col-md-2">
+              <div className="col-sm-6 col-md-4 col-xl">
                 <label className="form-label">To Date</label>
                 <input
                   type="date"
@@ -518,13 +553,13 @@ const Containers = () => {
                   }
                 />
               </div>
-              <div className="col-md-2 d-flex gap-2">
-                <button type="submit" className="btn btn-primary flex-fill">
+              <div className="col-12 d-flex gap-2">
+                <button type="submit" className="btn btn-primary px-4">
                   Apply
                 </button>
                 <button
                   type="button"
-                  className="btn btn-outline-secondary flex-fill"
+                  className="btn btn-outline-secondary px-4"
                   onClick={handleClearFilters}
                 >
                   Clear
