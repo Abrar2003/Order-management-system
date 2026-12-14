@@ -20,7 +20,9 @@ const {
 } = require("../services/userDataAccess.service");
 const wasabiStorage = require("../services/wasabiStorage.service");
 const {
+  buildEmbeddedVendor,
   buildVendorsArrayFilter,
+  findVendorByName,
   getVendorId,
   getVendorName,
   normalizeVendorDisplayList,
@@ -201,11 +203,23 @@ const normalizeVendorList = (value, options = {}) => {
     .filter(Boolean);
 };
 
-const getVendorPayloadList = (payload = {}) =>
-  normalizeVendorList(payload.vendor ?? payload.vendors, {
+const getVendorPayloadList = async (payload = {}) => {
+  const value = payload.vendor ?? payload.vendors;
+  const options = {
     vendorId: payload.vendor_id ?? payload.vendorId,
     vendorIds: payload.vendor_ids ?? payload.vendorIds,
-  });
+  };
+
+  if (
+    !options.vendorId && !Array.isArray(options.vendorIds) &&
+    typeof value === "string" && value.includes(",")
+  ) {
+    const vendor = await findVendorByName(value);
+    if (vendor) return [buildEmbeddedVendor(vendor)];
+  }
+
+  return normalizeVendorList(value, options);
+};
 
 const normalizeShipmentInvoiceNumber = (value, fallback = "") => {
   const normalized = normalizeText(value);
@@ -701,14 +715,9 @@ exports.createSample = async (req, res) => {
     if (!normalizeText(payload.brand)) {
       return res.status(400).json({ success: false, message: "brand is required" });
     }
-    assertUserDataAccess(req.user, {
-      brands: [payload.brand],
-      vendors: getVendorPayloadList(payload),
-    });
-    await assertBrandVendorAssociations([{
-      brand: payload.brand,
-      vendors: getVendorPayloadList(payload),
-    }]);
+    const vendors = await getVendorPayloadList(payload);
+    assertUserDataAccess(req.user, { brands: [payload.brand], vendors });
+    await assertBrandVendorAssociations([{ brand: payload.brand, vendors }]);
 
     const existingSample = await Sample.findOne({
       code: { $regex: `^${escapeRegex(code)}$`, $options: "i" },
@@ -728,7 +737,7 @@ exports.createSample = async (req, res) => {
       name: normalizeText(payload.name),
       description: normalizeText(payload.description),
       brand: normalizeText(payload.brand),
-      vendor: getVendorPayloadList(payload),
+      vendor: vendors,
       item_sizes: normalizeItemSizeEntries(parseJsonBodyField(payload.item_sizes, "item_sizes")),
       box_sizes: normalizeBoxSizeEntries(parseJsonBodyField(payload.box_sizes, "box_sizes"), boxMode),
       box_mode: boxMode,
@@ -796,7 +805,7 @@ exports.updateSample = async (req, res) => {
       payload.vendor_ids !== undefined ||
       payload.vendorIds !== undefined
     ) {
-      sample.vendor = getVendorPayloadList(payload);
+      sample.vendor = await getVendorPayloadList(payload);
     }
     if (payload.item_sizes !== undefined) {
       sample.item_sizes = normalizeItemSizeEntries(parseJsonBodyField(payload.item_sizes, "item_sizes"));

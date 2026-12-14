@@ -1,8 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
+const Brand = require("../models/brand.model");
 const Item = require("../models/item.model");
+const Order = require("../models/order.model");
 const Sample = require("../models/sample.model");
+const Vendor = require("../models/vendor.model");
 const sampleController = require("../controllers/sample.controller");
 const wasabiStorage = require("../services/wasabiStorage.service");
 const { getVendorName } = require("../helpers/vendorRef");
@@ -18,6 +21,66 @@ const makeResponse = () => ({
     this.jsonVal = payload;
     return this;
   },
+});
+
+test("sample creation and editing keep a registered vendor name with a comma intact", async (t) => {
+  const brand = { _id: new mongoose.Types.ObjectId(), name: "Giga" };
+  const vendors = ["Example Furniture Co., Ltd", "Other Furniture", "Another Vendor"].map((name) => ({
+    _id: new mongoose.Types.ObjectId(),
+    name,
+    brands: [{ brand_id: brand._id }],
+  }));
+  const vendorName = vendors[0].name;
+  const asQuery = (value) => ({ select: () => ({ lean: async () => value }) });
+  t.mock.method(Brand, "find", () => asQuery([brand]));
+  t.mock.method(Vendor, "find", () => asQuery(vendors));
+  t.mock.method(Order, "aggregate", async () => []);
+  const findSample = t.mock.method(Sample, "findOne", () => ({ select: async () => null }));
+  let savedSample;
+  t.mock.method(Sample.prototype, "save", async function () {
+    await this.validate();
+    savedSample = this;
+  });
+
+  const user = { role: "admin" };
+  const created = makeResponse();
+  await sampleController.createSample({
+    user,
+    body: {
+      code: "SAMPLE-COMMA",
+      name: "Chair",
+      brand: brand.name,
+      vendor: vendorName,
+      shipment: [{
+        container: "MSCU-123456-7",
+        quantity: 5,
+        stuffed_by: { id: "shipped_by_vendor" },
+      }],
+    },
+  }, created);
+  assert.equal(created.statusVal, 201, created.jsonVal.message);
+  assert.deepEqual(created.jsonVal.data.vendors, [vendorName]);
+  assert.equal(created.jsonVal.data.shipment[0].quantity, 5);
+  assert.equal(String(savedSample.vendor[0].vendor_id), String(vendors[0]._id));
+
+  findSample.mock.mockImplementation(async () => savedSample);
+  const updateVendors = async (body) => {
+    const res = makeResponse();
+    await sampleController.updateSample({ user, params: { id: savedSample.id }, body }, res);
+    return res;
+  };
+
+  const legacy = await updateVendors({ vendor: "Other Furniture, Another Vendor" });
+  assert.equal(legacy.statusVal, 200, legacy.jsonVal.message);
+  assert.deepEqual(legacy.jsonVal.data.vendors, ["Another Vendor", "Other Furniture"]);
+
+  const updated = await updateVendors({ vendor: vendorName });
+  assert.equal(updated.statusVal, 200, updated.jsonVal.message);
+  assert.deepEqual(updated.jsonVal.data.vendors, [vendorName]);
+
+  const mismatch = await updateVendors({ brand: "By Boo", vendor: vendorName });
+  assert.equal(mismatch.statusVal, 400);
+  assert.equal(mismatch.jsonVal.message, `${vendorName} is not associated with the selected brand`);
 });
 
 test("Mongoose Sample model schema includes converted_item field validation", () => {
