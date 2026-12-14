@@ -13,6 +13,7 @@ const { eudrNeeded, applyShipmentWoodMetadata } = require("../helpers/shipmentEu
 
 const id = "507f1f77bcf86cd799439011";
 const species = "507f1f77bcf86cd799439012";
+const shipmentDocumentsId = "507f1f77bcf86cd799439013";
 const user = { _id: id, role: "admin", name: "Shipping Admin" };
 const shipping = { container: "MSCU-123456-7", stuffing_date: "2026-10-23", quantity: 1,
   stuffed_by: { id: "shipped_by_vendor", name: "Shipped By Vendor" } };
@@ -66,9 +67,10 @@ test("order shipping rejects incomplete EUDR details, saves valid item fields an
   assert.equal(orderSave.mock.calls.length, 0);
   assert.equal(itemSave.mock.calls.length, 0);
   res = response();
-  await finalizeOrder(req({ eudr_needed: true, ...metadata }), res);
+  await finalizeOrder({ ...req({ eudr_needed: true, ...metadata }), shipmentDocumentsId }, res);
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(order.shipment[0].eudr_needed, true);
+  assert.equal(String(order.shipment[0].documents_id), shipmentDocumentsId);
   assert.equal(item.hs_code, "940360");
   assert.equal(item.timber_cft, 0.5);
   assert.equal(item.update_history.at(-1).actor.name, user.name);
@@ -76,6 +78,7 @@ test("order shipping rejects incomplete EUDR details, saves valid item fields an
   await finalizeOrder(req({ eudr_needed: false }), res);
   assert.equal(res.code, 200);
   assert.equal(order.shipment[1].eudr_needed, false);
+  assert.equal(order.shipment[1].documents_id, undefined);
   assert.equal(itemSave.mock.calls.length, 1);
 });
 
@@ -93,9 +96,12 @@ test("sample shipping validates and saves EUDR details on the same sample", asyn
   assert.equal(res.code, 400);
   assert.equal(save.mock.calls.length, 0);
   res = response();
-  await finalizeSampleShipment({ params: { id }, user, body: { ...shipping, eudr_needed: true, ...metadata } }, res);
+  await finalizeSampleShipment({
+    params: { id }, user, shipmentDocumentsId, body: { ...shipping, eudr_needed: true, ...metadata },
+  }, res);
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(sample.shipment[0].eudr_needed, true);
+  assert.equal(String(sample.shipment[0].documents_id), shipmentDocumentsId);
   assert.equal(sample.timber_cft, 0.5);
   assert.equal(sample.hs_code, "940360");
   assert.equal(String(sample.species_composition[0].species), species);

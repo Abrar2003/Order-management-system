@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
@@ -28,6 +28,13 @@ import {
 } from "../utils/container";
 import { normalizeTextOptions } from "../utils/optionText";
 import "../App.css";
+
+const shipmentDocumentFields = [
+  { name: "invoice", label: "Invoice file" },
+  { name: "packing_list", label: "Packing list file" },
+];
+const shipmentDocumentExtensions = ".pdf,.xls,.xlsx,.docx";
+const weightFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
 
 const toSafeNumber = (value) => {
   const parsed = Number(value);
@@ -80,6 +87,8 @@ const Container = () => {
   const [invoiceNumber, setInvoiceNumber] = useState(() =>
     normalizeSearchParam(searchParams.get("invoice_number")),
   );
+  const [documentFiles, setDocumentFiles] = useState({});
+  const documentUpload = useRef(null);
   const [shippingDate, setShippingDate] = useState(() =>
     toDDMMYYYYInputValue(searchParams.get("shipping_date"), getTodayDDMMYYYY()),
   );
@@ -157,6 +166,7 @@ const Container = () => {
             limit: 100,
             sort: "-request_date",
             include_timber_cft: "1",
+            include_net_weight: "1",
           },
         });
 
@@ -202,6 +212,7 @@ const Container = () => {
           orderId: qc?.order_meta?.order_id || order?.order_id || "N/A",
           itemCode: qc?.item?.item_code || order?.item?.item_code || "N/A",
           timberCft: qc?.item?.timber_cft ?? null,
+          netWeight: qc?.item?.net_weight ?? null,
           wood: woodForm(qc?.item || {}),
           itemDescription:
             qc?.item?.description || order?.item?.description || "N/A",
@@ -373,10 +384,12 @@ const Container = () => {
       sortClientRows(filteredRows, {
         sortBy,
         sortOrder,
+        blankLast: sortBy === "netWeight",
         getSortValue: (row, column) => {
           if (column === "orderId") return row?.orderId;
           if (column === "itemCode") return row?.itemCode;
           if (column === "itemDescription") return row?.itemDescription;
+          if (column === "netWeight") return row?.netWeight;
           if (column === "orderQuantity") return Number(row?.orderQuantity || 0);
           if (column === "passed") return Number(row?.passed || 0);
           if (column === "pending") return Number(row?.pending || 0);
@@ -451,6 +464,44 @@ const Container = () => {
   const selectedMissingTimberCft = previewRows.filter(row => row.timberCft == null || !Number.isFinite(row.timberCft)).length;
   const selectedItems = new Map(selectedRows.map(row => [row.itemCode, row]));
 
+  const getDocumentError = () => {
+    for (const { name, label } of shipmentDocumentFields) {
+      const file = documentFiles[name];
+      if (!file) return `${label} is required.`;
+      if (!file.size || !/\.(pdf|xls|xlsx|docx)$/i.test(file.name)) {
+        return `${label} must be a PDF, Excel (.xls or .xlsx), or DOCX file.`;
+      }
+    }
+    return "";
+  };
+
+  const uploadShipmentDocuments = (shipment) => {
+    const validationError = getDocumentError();
+    if (validationError) throw new Error(validationError);
+    const { container, stuffing_date, invoice_number } = shipment;
+    const contextKey = JSON.stringify([container.trim().toUpperCase(), stuffing_date, invoice_number]);
+    if (documentUpload.current?.contextKey === contextKey &&
+        documentUpload.current.files === documentFiles) {
+      return documentUpload.current.request;
+    }
+    const form = new FormData();
+    form.set("container", container);
+    form.set("stuffing_date", stuffing_date);
+    form.set("invoice_number", invoice_number);
+    for (const { name } of shipmentDocumentFields) form.set(name, documentFiles[name]);
+    const request = api.post("/orders/containers/shipment-documents", form)
+      .then((response) => {
+        if (!response.data?.id) throw new Error("The server could not confirm the document upload.");
+        return response.data.id;
+      })
+      .catch((error) => {
+        if (documentUpload.current?.request === request) documentUpload.current = null;
+        throw error;
+      });
+    documentUpload.current = { contextKey, files: documentFiles, request };
+    return request;
+  };
+
   const handleBulkFinalize = async () => {
     setError("");
     setFailedShipments([]);
@@ -497,12 +548,23 @@ const Container = () => {
       setError("Select at least one row by checking it or entering quantity.");
       return;
     }
+    const documentError = getDocumentError();
+    if (documentError) {
+      setError(documentError);
+      return;
+    }
 
     setSaving(true);
     try {
       const failures = [];
       let succeededCount = 0;
       let attemptedRequest = false;
+      const shipmentDetails = {
+        stuffing_date: shippingDateIso,
+        container,
+        invoice_number: invoiceNumberValue,
+        stuffed_by: stuffedBy,
+      };
       // Save sequentially because different POs may update the same item's wood metadata.
       for (const row of selectedRows) {
         if (row.quantity > row.maxQuantity) {
@@ -519,16 +581,15 @@ const Container = () => {
           continue;
         }
 
+        const documentsId = await uploadShipmentDocuments(shipmentDetails);
         attemptedRequest = true;
         try {
           await api.patch(row.lineType === "sample"
-            ? `/samples/${row.orderDocumentId}/finalize-shipment`
-            : `/orders/finalize-order/${row.orderDocumentId}`, {
+            ? `/samples/${row.orderDocumentId}/finalize-shipment/bulk`
+            : `/orders/finalize-order/${row.orderDocumentId}/bulk`, {
             ...eudrPayload,
-            stuffing_date: shippingDateIso,
-            container,
-            invoice_number: invoiceNumberValue,
-            stuffed_by: stuffedBy,
+            ...shipmentDetails,
+            shipment_documents_id: documentsId,
             quantity: row.quantity,
             remarks: row.lineType === "sample" ? row.itemDescription || "Bulk container shipment" : "Bulk container shipment",
           });
@@ -549,6 +610,8 @@ const Container = () => {
         setSampleRows([]);
         await fetchVendorRows(vendor);
       }
+    } catch (err) {
+      setError(toErrorMessage(err, "Failed to upload the invoice and packing list."));
     } finally {
       setSaving(false);
     }
@@ -573,7 +636,12 @@ const Container = () => {
               <button
                 type="button"
                 className="btn btn-outline-secondary btn-sm"
-                onClick={() => setShowSampleModal(true)}
+                onClick={() => {
+                  const documentError = getDocumentError();
+                  setError(documentError);
+                  if (!documentError) setShowSampleModal(true);
+                }}
+                disabled={saving}
               >
                 Add Sample
               </button>
@@ -684,7 +752,27 @@ const Container = () => {
                 </select>
               </div>
 
-              {!isViewOnly && (
+            </div>
+            {!isViewOnly && canFinalizeShipping && (
+              <div className="row g-2 mt-2 align-items-end">
+                {shipmentDocumentFields.map(({ name, label }) => (
+                  <div key={name} className="col-md-5">
+                    <label htmlFor={`bulk-shipment-${name}`} className="form-label">{label}</label>
+                    <input
+                      id={`bulk-shipment-${name}`}
+                      className="form-control"
+                      type="file"
+                      accept={shipmentDocumentExtensions}
+                      aria-describedby="bulk-shipment-document-formats"
+                      required
+                      disabled={saving}
+                      onChange={(event) => {
+                        const file = event.target.files[0];
+                        setDocumentFiles((current) => ({ ...current, [name]: file }));
+                      }}
+                    />
+                  </div>
+                ))}
                 <div className="col-md-2 d-grid">
                   <button
                     type="button"
@@ -701,8 +789,11 @@ const Container = () => {
                     {saving ? "Saving..." : "Finalize Bulk"}
                   </button>
                 </div>
-              )}
-            </div>
+                <div className="form-text" id="bulk-shipment-document-formats">
+                  Both files are required. Accepted formats are PDF, Excel (.xls or .xlsx), and DOCX.
+                </div>
+              </div>
+            )}
             {inspectorError && !isViewOnly && (
               <div className="alert alert-warning mt-3 mb-0">{inspectorError}</div>
             )}
@@ -832,6 +923,14 @@ const Container = () => {
                       </th>
                       <th>
                         <SortHeaderButton
+                          label="Net Weight (kg)"
+                          isActive={sortBy === "netWeight"}
+                          direction={sortOrder}
+                          onClick={() => handleSortColumn("netWeight", "desc")}
+                        />
+                      </th>
+                      <th>
+                        <SortHeaderButton
                           label="Order Quantity"
                           isActive={sortBy === "orderQuantity"}
                           direction={sortOrder}
@@ -869,7 +968,7 @@ const Container = () => {
                   <tbody>
                     {sortedRows.length === 0 && (
                       <tr>
-                        <td colSpan={isViewOnly ? "7" : "9"} className="text-center py-4">
+                        <td colSpan={isViewOnly ? 8 : 10} className="text-center py-4">
                           No rows match the current filters.
                         </td>
                       </tr>
@@ -880,6 +979,7 @@ const Container = () => {
                         <td>{row.orderId}</td>
                         <td>{row.itemCode}</td>
                         <td>{row.itemDescription}</td>
+                        <td>{row.netWeight == null ? "—" : weightFormat.format(row.netWeight)}</td>
                         <td>{row.orderQuantity}</td>
                         <td>{row.passed}</td>
                         <td>{row.pending}</td>
@@ -928,6 +1028,7 @@ const Container = () => {
         <SampleModal
           mode="ship"
           vendorOptions={vendors}
+          uploadShipmentDocuments={uploadShipmentDocuments}
           shippingContext={{
             eudr_needed: eudrNeeded,
             stuffing_date: toISODateString(shippingDate),

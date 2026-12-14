@@ -77,6 +77,7 @@ const {
 } = require("../services/packedGoods.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
 const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
+const { preserveShipmentDocumentReferences } = require("../helpers/shipmentDocumentReferences");
 const { buildOrdersByBrandReport } = require("../services/ordersByBrandReport");
 const { renderPdf } = require("../services/pdfRenderer");
 const {
@@ -2961,6 +2962,7 @@ const fitShipmentEntriesToOrderQuantity = (
     const nextEntry = {
       eudr_needed: eudrNeeded(entry?.eudr_needed),
       container: String(entry?.container ?? "").trim(),
+      documents_id: entry?.documents_id,
       invoice_number: normalizeShipmentInvoiceNumber(entry?.invoice_number, ""),
       stuffing_date: parseDateLike(entry?.stuffing_date),
       shipping_ETD: parseOptionalShipmentDate(
@@ -3862,6 +3864,7 @@ const mapOrdersToShipmentRows = (orders = []) =>
         shipping_ETD: entry?.shipping_ETD || null,
         shipping_ETA: entry?.shipping_ETA || null,
         container: entry?.container || "",
+        documents_id: entry?.documents_id,
         invoice_number: normalizeShipmentInvoiceNumber(entry?.invoice_number),
         quantity: Number.isFinite(parsedShipmentQuantity)
           ? parsedShipmentQuantity
@@ -3990,6 +3993,7 @@ const mapSamplesToShipmentRows = (samples = [], includeVendorRefs = false) =>
         shipping_ETD: entry?.shipping_ETD || null,
         shipping_ETA: entry?.shipping_ETA || null,
         container: entry?.container || "",
+        documents_id: entry?.documents_id,
         invoice_number: normalizeShipmentInvoiceNumber(entry?.invoice_number),
         quantity,
         pending: Number.isFinite(Number(entry?.pending))
@@ -4429,7 +4433,7 @@ const getContainerDataset = async ({
       shippingEtdSet: new Set(),
       shippingEtaSet: new Set(),
       itemKeySet: new Set(),
-      ...(includeItemDetails ? { item_details: [] } : {}),
+      ...(includeItemDetails ? { item_details: [], documentSets: new Map() } : {}),
       total_quantity: 0,
       total_cbm: 0,
       shipment_count: 0,
@@ -4484,6 +4488,12 @@ const getContainerDataset = async ({
       quantity: row.quantity,
       status: row.status,
     });
+    if (row.documents_id) {
+      existingGroup.documentSets?.set(String(row.documents_id), {
+        id: String(row.documents_id),
+        invoice_number: row.invoice_number,
+      });
+    }
 
     groupedByContainer.set(containerKey, existingGroup);
   }
@@ -4522,7 +4532,10 @@ const getContainerDataset = async ({
         shipping_ETD: commonValue(group.shippingEtdSet),
         shipping_ETA: commonValue(group.shippingEtaSet),
         item_count: group.itemKeySet.size,
-        ...(includeItemDetails ? { item_details: group.item_details } : {}),
+        ...(includeItemDetails ? {
+          item_details: group.item_details,
+          shipment_documents: [...group.documentSets.values()],
+        } : {}),
         shipment_count: shipmentCount,
         checked_count: checkedCount,
         checked_status: checkedStatus,
@@ -11656,7 +11669,10 @@ exports.editOrder = async (req, res) => {
         : order.shipment || [];
       let normalizedShipmentSource;
       try {
-        normalizedShipmentSource = normalizeShipmentEntries(shipmentSource);
+        normalizedShipmentSource = preserveShipmentDocumentReferences(
+          order.shipment,
+          normalizeShipmentEntries(shipmentSource),
+        );
       } catch (shipmentError) {
         return res.status(400).json({
           message: shipmentError?.message || "Invalid shipment payload",
@@ -12664,7 +12680,7 @@ exports.finalizeOrder = async (req, res) => {
     }
 
     const parsedInvoiceNumber = normalizeShipmentInvoiceNumber(
-      invoice_number ?? invoiceNumber ?? invoice,
+      req.shipmentDocumentsId ? invoice_number : invoice_number ?? invoiceNumber ?? invoice,
       "",
     );
     let parsedStuffedBy;
@@ -12746,6 +12762,7 @@ exports.finalizeOrder = async (req, res) => {
     order.shipment.push({
       eudr_needed: needsEudr,
       container: parsedContainer,
+      documents_id: req.shipmentDocumentsId,
       invoice_number: parsedInvoiceNumber,
       stuffing_date: parsedStuffingDate,
       quantity: parsedQuantity,

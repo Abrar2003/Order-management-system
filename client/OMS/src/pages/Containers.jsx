@@ -823,6 +823,23 @@ const Containers = () => {
                             {isExpanded && (
                               <tr id={detailsId}>
                                 <td colSpan={columnCount} className="p-3">
+                                  {row.shipment_documents?.length > 0 && (
+                                    <div className="d-flex flex-wrap gap-3 mb-3" aria-label="Shipment documents">
+                                      {row.shipment_documents.map((documents) => (
+                                        <div key={documents.id} className="d-flex flex-wrap gap-2 align-items-center">
+                                          {documents.invoice_number && documents.invoice_number !== "N/A" && (
+                                            <span>{documents.invoice_number}</span>
+                                          )}
+                                          <a className="btn btn-outline-secondary btn-sm" href={api.getUri({
+                                            url: `/orders/containers/shipment-documents/${documents.id}/invoice`,
+                                          })}>Download Invoice</a>
+                                          <a className="btn btn-outline-secondary btn-sm" href={api.getUri({
+                                            url: `/orders/containers/shipment-documents/${documents.id}/packing_list`,
+                                          })}>Download Packing List</a>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
                                   <table
                                     className="table table-sm mb-0"
                                     aria-label={`Items for container ${row.container}`}

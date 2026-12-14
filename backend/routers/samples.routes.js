@@ -1,6 +1,9 @@
 const express = require("express");
 const upload = require("../config/multer.config");
+const shipmentDocuments = require("../controllers/shipmentDocuments.controller");
 const auth = require("../middlewares/auth.middleware");
+const { invalidateCacheOnSuccess } = require("../middlewares/cache.middleware");
+const { invalidateOrderCaches } = require("../services/cacheInvalidation.service");
 const {
   requirePermission,
   requirePermissionOrRoles,
@@ -16,6 +19,7 @@ const {
 } = require("../controllers/sample.controller");
 
 const router = express.Router();
+const invalidateShippingOnSuccess = invalidateCacheOnSuccess(invalidateOrderCaches);
 const SAMPLE_MUTATION_ROLE_KEYS = [
   "admin",
   "super_admin",
@@ -44,6 +48,15 @@ router.post(
   createSample,
 );
 
+router.post(
+  "/bulk-shipment",
+  auth,
+  requirePermissionOrRoles("samples", "create", SAMPLE_MUTATION_ROLE_KEYS),
+  shipmentDocuments.requireDocuments({ newSample: true }),
+  invalidateShippingOnSuccess,
+  createSample,
+);
+
 router.patch(
   "/:id",
   auth,
@@ -55,6 +68,15 @@ router.patch(
   "/:id/finalize-shipment",
   auth,
   requirePermissionOrRoles("samples", "edit", SAMPLE_MUTATION_ROLE_KEYS),
+  finalizeSampleShipment,
+);
+
+router.patch(
+  "/:id/finalize-shipment/bulk",
+  auth,
+  requirePermissionOrRoles("samples", "edit", SAMPLE_MUTATION_ROLE_KEYS),
+  shipmentDocuments.requireDocuments(),
+  invalidateShippingOnSuccess,
   finalizeSampleShipment,
 );
 

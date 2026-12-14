@@ -83,6 +83,7 @@ const ShipmentEntrySchema = new mongoose.Schema(
       default: "",
     },
     stuffing_date: { type: Date },
+    documents_id: { type: mongoose.Schema.Types.ObjectId },
     eudr_needed: { type: Boolean, default: false },
     shipping_ETD: { type: Date, default: null },
     shipping_ETA: { type: Date, default: null },
@@ -286,6 +287,7 @@ Order_Schema.pre("validate", function backfillLegacyShipmentInvoices() {
 });
 
 Order_Schema.index({ "shipment.container": 1 }, { collation: { locale: "en", strength: 2 } });
+Order_Schema.index({ "shipment.documents_id": 1 }, { sparse: true });
 Order_Schema.index({ "shipment._id": 1 });
 Order_Schema.index({ "vendor.vendor_id": 1 });
 Order_Schema.index({ "item.item_code": 1 });

@@ -3,6 +3,7 @@ const path = require("path");
 
 const Sample = require("../models/sample.model");
 const { parseTimberCft } = require("../helpers/timberCft");
+const { preserveShipmentDocumentReferences } = require("../helpers/shipmentDocumentReferences");
 const { eudrNeeded, requireShipmentWoodMetadata, applyShipmentWoodMetadata } = require("../helpers/shipmentEudr");
 const Item = require("../models/item.model");
 const {
@@ -723,6 +724,10 @@ exports.createSample = async (req, res) => {
     const boxMode = Object.values(BOX_PACKAGING_MODES).includes(payload.box_mode)
       ? payload.box_mode
       : BOX_PACKAGING_MODES.INDIVIDUAL;
+    const shipment = payload.shipment !== undefined
+      ? normalizeShipmentEntries(parseJsonBodyField(payload.shipment, "shipment"), actor)
+      : [];
+    if (req.shipmentDocumentsId) shipment[0].documents_id = req.shipmentDocumentsId;
     const sample = new Sample({
       code,
       name: normalizeText(payload.name),
@@ -734,9 +739,7 @@ exports.createSample = async (req, res) => {
       box_mode: boxMode,
       cbm: Math.max(0, toSafeNumber(payload.cbm, 0)),
       timber_cft: parseTimberCft(payload.timber_cft),
-      shipment: payload.shipment !== undefined
-        ? normalizeShipmentEntries(parseJsonBodyField(payload.shipment, "shipment"), actor)
-        : [],
+      shipment,
       updated_by: actor,
     });
 
@@ -812,7 +815,10 @@ exports.updateSample = async (req, res) => {
     if (payload.cbm !== undefined) sample.cbm = Math.max(0, toSafeNumber(payload.cbm, 0));
     if (payload.timber_cft !== undefined) sample.timber_cft = parseTimberCft(payload.timber_cft);
     if (payload.shipment !== undefined) {
-      sample.shipment = normalizeShipmentEntries(parseJsonBodyField(payload.shipment, "shipment"), actor);
+      sample.shipment = preserveShipmentDocumentReferences(
+        sample.shipment,
+        normalizeShipmentEntries(parseJsonBodyField(payload.shipment, "shipment"), actor),
+      );
     }
     assertUserDataAccess(req.user, {
       brands: [sample.brand],
@@ -851,6 +857,7 @@ exports.finalizeSampleShipment = async (req, res) => {
     if (!sample) return res.status(404).json({ success: false, message: "Sample not found" });
     const actor = buildAuditActor(req.user);
     const shipmentEntry = normalizeShipmentEntries([req.body], actor)[0];
+    if (req.shipmentDocumentsId) shipmentEntry.documents_id = req.shipmentDocumentsId;
     await applyShipmentWoodMetadata(sample, req.body, req.user);
     sample.shipment = Array.isArray(sample.shipment) ? sample.shipment : [];
     sample.shipment.push(shipmentEntry);

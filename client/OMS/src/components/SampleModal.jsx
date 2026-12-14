@@ -133,6 +133,7 @@ const SampleModal = ({
   brandOptions = [],
   vendorOptions = [],
   shippingContext = null,
+  uploadShipmentDocuments,
 }) => {
   const isShippingMode = mode === "ship";
   const usesExternalShippingContext = Boolean(shippingContext);
@@ -385,12 +386,14 @@ const SampleModal = ({
     };
   };
 
-  const createSample = async (extraPayload = {}) => {
+  const createSample = async (extraPayload = {}, shipment = null) => {
     const payload = {
       ...buildSamplePayload(),
       ...extraPayload,
     };
-    const response = await api.post("/samples", payload);
+    const bulkShipment = shipment && uploadShipmentDocuments;
+    if (bulkShipment) payload.shipment_documents_id = await uploadShipmentDocuments(shipment);
+    const response = await api.post(bulkShipment ? "/samples/bulk-shipment" : "/samples", payload);
     return response?.data?.data || null;
   };
 
@@ -471,7 +474,7 @@ const SampleModal = ({
         const shipmentPayload = buildShipmentPayload();
         const sampleToShip = await createSample({
           shipment: [shipmentPayload],
-        });
+        }, shipmentPayload);
         onShipped?.(sampleToShip);
         onClose?.();
         return;
@@ -484,8 +487,11 @@ const SampleModal = ({
       }
 
       const shipmentPayload = buildShipmentPayload();
+      if (uploadShipmentDocuments) {
+        shipmentPayload.shipment_documents_id = await uploadShipmentDocuments(shipmentPayload);
+      }
       const response = await api.patch(
-        `/samples/${encodeURIComponent(sampleId)}/finalize-shipment`,
+        `/samples/${encodeURIComponent(sampleId)}/finalize-shipment${uploadShipmentDocuments ? "/bulk" : ""}`,
         shipmentPayload,
       );
 

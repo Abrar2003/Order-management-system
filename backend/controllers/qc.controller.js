@@ -4518,15 +4518,40 @@ exports.getQCList = async (req, res) => {
     ]);
 
     const rawData = result?.[0]?.data || [];
-    const timberCftByCode = new Map();
-    if (req.query.include_timber_cft === "1") {
-      const codes = [...new Set(rawData.map((entry) => String(entry?.item?.item_code || entry?.order?.item?.item_code || "").trim()).filter(Boolean))];
-      const timberItems = await Item.find({ code: { $in: codes } }).select("code timber_cft timber_volume_input hs_code species_composition -_id").lean();
-      timberItems.forEach(({ code, ...metadata }) => timberCftByCode.set(String(code).trim().toLowerCase(), metadata));
+    const includeTimber = req.query.include_timber_cft === "1";
+    const includeNetWeight = req.query.include_net_weight === "1";
+    const includeMeasurements = includeTimber || includeNetWeight;
+    const measurementsByCode = new Map();
+    const readItemCode = (entry) => String(entry?.item?.item_code || entry?.order?.item?.item_code || "").trim();
+    if (includeMeasurements && rawData.length) {
+      const codes = [...new Set(rawData.map(readItemCode).filter(Boolean))];
+      const fields = ["code", "-_id"];
+      if (includeTimber) fields.push("timber_cft", "timber_volume_input", "hs_code", "species_composition");
+      if (includeNetWeight) fields.push("inspected_item_sizes", "pis_item_sizes", "master_item_sizes");
+      const items = await Item.find({ code: { $in: codes } }).select(fields.join(" ")).lean();
+      for (const item of items) {
+        const measurements = {};
+        if (includeTimber) {
+          const { timber_cft, timber_volume_input, hs_code, species_composition } = item;
+          Object.assign(measurements, { timber_cft, timber_volume_input, hs_code, species_composition });
+        }
+        if (includeNetWeight) {
+          measurements.net_weight = getItemWeightNet(item) ||
+            sumSizeEntriesWeight(item.master_item_sizes, "net_weight") || null;
+        }
+        measurementsByCode.set(normalizeItemCodeKey(item.code), measurements);
+      }
     }
     const data = rawData.map((entry) => ({
       ...entry,
-      ...(req.query.include_timber_cft === "1" ? { item: { ...entry.item, timber_cft: null, ...timberCftByCode.get(String(entry?.item?.item_code || entry?.order?.item?.item_code || "").trim().toLowerCase()) } } : {}),
+      ...(includeMeasurements ? {
+        item: {
+          ...entry.item,
+          ...(includeTimber ? { timber_cft: null } : {}),
+          ...(includeNetWeight ? { net_weight: null } : {}),
+          ...measurementsByCode.get(normalizeItemCodeKey(readItemCode(entry))),
+        },
+      } : {}),
       order: !summary && entry?.order
         ? {
             ...entry.order,

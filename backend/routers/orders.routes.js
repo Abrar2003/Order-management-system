@@ -1,10 +1,12 @@
 const express = require("express");
 const upload = require("../config/multer.config");
 const referenceDocuments = require("../controllers/orderReferenceDocuments.controller");
+const shipmentDocuments = require("../controllers/shipmentDocuments.controller");
 const authenticate = require("../middlewares/auth.middleware");
 const {
   requireNonViewer,
   requirePermission,
+  requirePermissionOrRoles,
   requireShipmentEditAccess,
 } = require("../middlewares/permission.middleware");
 const {
@@ -303,6 +305,21 @@ router.get(
   exportWeeklyContainerReport,
 );
 
+router.post(
+  "/containers/shipment-documents",
+  authenticate,
+  requirePermissionOrRoles("shipments", "edit", ["admin", "super_admin", "manager", "inspection_manager", "product_manager", "dev"]),
+  shipmentDocuments.readUpload,
+  shipmentDocuments.create,
+);
+
+router.get(
+  "/containers/shipment-documents/:id/:type",
+  authenticate,
+  requirePermission("containers", "view"),
+  shipmentDocuments.download,
+);
+
 router.patch(
   "/containers/update",
   authenticate,
@@ -402,6 +419,15 @@ router.patch(
   "/finalize-order/:id",
   authenticate,
   requirePermission("orders", "edit"),
+  invalidateOrdersOnSuccess,
+  finalizeOrder,
+);
+
+router.patch(
+  "/finalize-order/:id/bulk",
+  authenticate,
+  requirePermission("orders", "edit"),
+  shipmentDocuments.requireDocuments(),
   invalidateOrdersOnSuccess,
   finalizeOrder,
 );
