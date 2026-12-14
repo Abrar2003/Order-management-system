@@ -114,6 +114,7 @@ const CreateVendor = () => {
     return vendors.filter((vendor) =>
       [
         vendor?.name,
+        ...(vendor?.name_aliases || []),
         vendor?.owner_name,
         ...getVendorCodeSearchValues(vendor?.vendor_code),
         vendor?.email,

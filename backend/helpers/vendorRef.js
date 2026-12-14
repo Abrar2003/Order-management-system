@@ -156,6 +156,13 @@ const buildVendorNameMap = (vendorDocs = []) => {
     map.set(key, vendor);
   }
 
+  for (const vendor of Array.isArray(vendorDocs) ? vendorDocs : []) {
+    for (const alias of vendor?.merge_aliases || []) {
+      const key = normalizeVendorName(alias.name);
+      if (key && !map.has(key)) map.set(key, vendor);
+    }
+  }
+
   return { map, duplicates };
 };
 
@@ -166,7 +173,7 @@ const findVendorByName = async (name = "") => {
   const vendors = await Vendor.find({
     $or: [{ deleted_at: { $exists: false } }, { deleted_at: null }],
   })
-    .select("_id name country")
+    .select("_id name country merge_aliases")
     .lean();
   const { map } = buildVendorNameMap(vendors);
   return map.get(normalizedName) || null;
@@ -183,8 +190,8 @@ const resolveVendorFromInput = async (input, options = {}) => {
 
   if (vendorId && mongoose.Types.ObjectId.isValid(vendorId)) {
     const vendorDoc = await Vendor.findOne({
-      _id: vendorId,
-      $or: [{ deleted_at: { $exists: false } }, { deleted_at: null }],
+      deleted_at: null,
+      $or: [{ _id: vendorId }, { "merge_aliases.vendor_id": vendorId }],
     })
       .select("_id name country")
       .lean();

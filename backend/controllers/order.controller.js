@@ -1676,20 +1676,30 @@ const loadExistingOrdersForBrandVendorPairs = async (
     };
   }
 
+  const mergedVendors = await Vendor.find({ deleted_at: null, "merge_aliases.0": { $exists: true } })
+    .select("_id name merge_aliases").lean();
+  const { map: mergedByName } = buildVendorNameMap(mergedVendors);
+  const mergedByFormerId = new Map(mergedVendors.flatMap((vendor) =>
+    vendor.merge_aliases.map((alias) => [String(alias.vendor_id), vendor]),
+  ));
+
   const existingOrders = await Order.find(
     applyDataAccessMatch(
       {
         ...ACTIVE_ORDER_MATCH,
-        $or: normalizedPairs.map((entry) => ({
-          $and: [
-            { brand: entry.brand },
-            buildVendorFilter({
-              field: "vendor",
-              vendorId: entry.vendor,
-              vendorName: entry.vendor,
-            }),
-          ],
-        })),
+        $or: normalizedPairs.map((entry) => {
+          const vendor = mergedByFormerId.get(entry.vendor) || mergedByName.get(normalizeVendorName(entry.vendor));
+          return {
+            $and: [
+              { brand: entry.brand },
+              buildVendorFilter({
+                field: "vendor",
+                vendorId: vendor ? String(vendor._id) : entry.vendor,
+                vendorName: vendor?.name || entry.vendor,
+              }),
+            ],
+          };
+        }),
       },
       user,
     ),

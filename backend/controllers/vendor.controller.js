@@ -147,6 +147,7 @@ const buildVendorCodeDuplicateConditions = (vendorCodes = []) =>
 const serializeVendor = (vendor = {}, allowedBrandNames = null) => ({
   _id: String(vendor._id || ""),
   name: normalizeText(vendor.name),
+  name_aliases: (vendor.merge_aliases || []).map((alias) => alias.name),
   owner_name: normalizeText(vendor.owner_name),
   email: normalizeEmail(vendor.email),
   phone: normalizeText(vendor.phone),

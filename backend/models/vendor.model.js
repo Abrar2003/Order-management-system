@@ -74,6 +74,14 @@ const vendorSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  merge_aliases: {
+    type: [new mongoose.Schema({
+      vendor_id: { type: mongoose.Schema.Types.ObjectId, ref: "Vendor", required: true },
+      name: { type: String, trim: true, required: true },
+    }, { _id: false })],
+    default: undefined,
+  },
+  merged_into: { type: mongoose.Schema.Types.ObjectId, ref: "Vendor" },
   deleted_at: {
     type: Date,
   },

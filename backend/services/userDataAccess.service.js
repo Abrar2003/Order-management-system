@@ -5,6 +5,7 @@ const Vendor = require("../models/vendor.model");
 const {
   buildVendorAccessCondition,
   getVendorName,
+  normalizeVendorName,
 } = require("../helpers/vendorRef");
 
 const ALL_VENDOR_TOKEN = "all";
@@ -150,6 +151,7 @@ const getVendorAccessOptions = async ({
   user = null,
   models = {},
   maxTimeMS = 0,
+  includeMergeAliases = false,
 } = {}) => {
   const BrandModel = models.Brand || Brand;
   const VendorModel = models.Vendor || Vendor;
@@ -157,7 +159,9 @@ const getVendorAccessOptions = async ({
   const brandQuery = BrandModel.find({}).select("_id name");
   const vendorQuery = VendorModel.find({
     $or: [{ deleted_at: { $exists: false } }, { deleted_at: null }],
-  }).select("_id name country vendor_code brands is_active");
+  }).select(includeMergeAliases
+    ? "_id name country vendor_code brands is_active merge_aliases"
+    : "_id name country vendor_code brands is_active");
   const orderQuery = OrderModel.aggregate([
     {
       $project: {
@@ -218,6 +222,7 @@ const getVendorAccessOptions = async ({
     country: normalizeText(vendor?.country),
     vendor_code: Array.isArray(vendor?.vendor_code) ? vendor.vendor_code : [],
     is_active: vendor?.is_active !== false,
+    mergeAliases: vendor.merge_aliases || [],
     brandMap: new Map(),
   }));
   const optionById = new Map(options.map((option) => [option._id, option]));
@@ -279,6 +284,7 @@ const getVendorAccessOptions = async ({
         is_active: option.is_active,
         brand_ids: associatedBrands.map((brand) => brand._id),
         brands: associatedBrands.map((brand) => brand.name),
+        ...(includeMergeAliases ? { mergeAliases: option.mergeAliases } : {}),
       };
     })
     .filter((option) => {
@@ -346,7 +352,7 @@ const assertBrandVendorAssociations = async (pairs = []) => {
             ? vendor.vendor_id || vendor.vendorId || vendor._id || vendor.id
             : mongoose.Types.ObjectId.isValid(normalizeText(vendor)) ? vendor : "",
         ),
-        name: normalizeText(getVendorName(vendor) || vendor).toLowerCase(),
+        name: normalizeVendorName(getVendorName(vendor) || vendor),
       }))
       .filter((vendor) => vendor.id || vendor.name);
     return brandKeys.length > 0 && vendorKeys.length > 0
@@ -355,11 +361,17 @@ const assertBrandVendorAssociations = async (pairs = []) => {
   });
   if (normalizedPairs.length === 0) return;
 
-  const options = await getVendorAccessOptions();
+  const options = await getVendorAccessOptions({ includeMergeAliases: true });
   const optionById = new Map(options.map((option) => [option._id, option]));
-  const optionByName = new Map(
-    options.map((option) => [option.name.toLowerCase(), option]),
-  );
+  const optionByName = new Map(options.map((option) => [normalizeVendorName(option.name), option]));
+  for (const option of options) {
+    for (const alias of option.mergeAliases) {
+      const id = normalizeText(alias.vendor_id);
+      const name = normalizeVendorName(alias.name);
+      if (id && !optionById.has(id)) optionById.set(id, option);
+      if (name && !optionByName.has(name)) optionByName.set(name, option);
+    }
+  }
 
   for (const pair of normalizedPairs) {
     for (const vendor of pair.vendorKeys) {

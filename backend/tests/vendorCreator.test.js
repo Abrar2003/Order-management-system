@@ -4,6 +4,8 @@ const { Types } = require("mongoose");
 const Brand = require("../models/brand.model");
 const Order = require("../models/order.model");
 const Vendor = require("../models/vendor.model");
+const { resolveVendorFromInput } = require("../helpers/vendorRef");
+const { assertBrandVendorAssociations } = require("../services/userDataAccess.service");
 const { createVendor, getVendors, updateVendor } = require("../controllers/vendor.controller");
 
 const query = (rows) => ({
@@ -68,4 +70,43 @@ test("vendor creation tracks the authenticated user and later edits preserve tha
   assert.equal(listed.code, 200);
   assert.deepEqual(listed.body.data.find((row) => row.name === body.name).created_by, expectedCreator);
   assert.equal(listed.body.data.find((row) => row.name === legacy.name).created_by, null);
+});
+
+test("a merged vendor name and ID resolve to the surviving vendor for brand validation", async (t) => {
+  const formerId = new Types.ObjectId();
+  const survivingId = new Types.ObjectId();
+  const brand = { _id: new Types.ObjectId(), name: "Giga" };
+  const vendor = {
+    _id: survivingId,
+    name: "Canonical Vendor",
+    country: "China",
+    vendor_code: [{ brand: "Giga", code: "123" }],
+    merge_aliases: [{ vendor_id: formerId, name: "Former Vendor" }],
+  };
+
+  t.mock.method(Brand, "find", () => query([brand]));
+  t.mock.method(Order, "aggregate", async () => []);
+  t.mock.method(Vendor, "find", () => query([vendor]));
+  t.mock.method(Vendor, "findOne", (filter) => {
+    assert.equal(filter.deleted_at, null);
+    assert.ok(filter.$or.some((clause) => clause["merge_aliases.vendor_id"] === String(formerId)));
+    return query(vendor);
+  });
+
+  const expected = { vendor_id: survivingId, name: vendor.name, country: vendor.country };
+  assert.deepEqual(await resolveVendorFromInput("former   vendor"), expected);
+  assert.deepEqual(await resolveVendorFromInput(String(formerId)), expected);
+  await assertBrandVendorAssociations([{ brand: "Giga", vendor: "Former Vendor" }]);
+  await assertBrandVendorAssociations([{ brand: "Giga", vendor: String(formerId) }]);
+  await assert.rejects(
+    assertBrandVendorAssociations([{ brand: "Other Brand", vendor: "Former Vendor" }]),
+    { statusCode: 400 },
+  );
+
+  const listed = response();
+  await getVendors({ user: { role: "admin" } }, listed);
+  assert.equal(listed.code, 200);
+  assert.deepEqual(listed.body.data.map((vendor) => ({ name: vendor.name, aliases: vendor.name_aliases })), [
+    { name: "Canonical Vendor", aliases: ["Former Vendor"] },
+  ]);
 });
