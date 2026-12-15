@@ -1,28 +1,24 @@
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
 const Sample = require("../models/sample.model");
-const { hsCode } = require("../helpers/timberSpecies");
 const { applyDataAccessMatch } = require("./userDataAccess.service");
 const { key } = require("../integrations/eudrV2.source");
 
 // EUDR Wood Products – HS Code Scope List.xlsx, In scope!A4:A38.
+// Keep chapter and heading prefixes. Use only the international HS digits of longer entries.
 const scopeCodes = [
   "47", "48",
   "4401", "4402", "4403", "4404", "4405", "4406", "4407", "4408", "4409", "4410", "4411",
   "4412", "4413", "4414", "4415", "4416", "4417", "4418", "4419", "4420", "4421",
   "940330", "940340", "940350", "940360", "940391",
-  "94013100", "94014100", "94016100", "94016900", "94018000", "94019190", "94061000",
+  "940131", "940141", "940161", "940169", "940180", "940191", "940610",
 ];
 
 function classifyHsn(value) {
-  let digits;
-  try {
-    digits = hsCode(value);
-  } catch (error) {
-    if (error.code !== "HS_CODE_INVALID") throw error;
-    return "needs_hsn_review";
-  }
-  if (!digits) return "needs_hsn_review";
+  const raw = String(value ?? "").trim();
+  if (!/^\d+(?:[ .]\d+)*$/.test(raw)) return "needs_hsn_review";
+  const digits = raw.replace(/[ .]/g, "").slice(0, 6);
+  if (digits.length < 4) return "needs_hsn_review";
   if (scopeCodes.some((code) => digits.startsWith(code))) return "required";
   if (scopeCodes.some((code) => code.startsWith(digits))) return "needs_hsn_review";
   return "not_required";

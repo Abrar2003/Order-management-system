@@ -2,14 +2,17 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { classifyHsn } = require("../services/containerEudr.service");
 
-test("container EUDR matching follows the precision of each workbook entry", () => {
-  for (const value of ["48030000", "47070000", "4407.99.10", "9403 60", "94036000", 94019190]) {
+test("container EUDR matching uses six HS digits and keeps workbook chapter and heading prefixes", () => {
+  for (const value of [
+    "48030000", "47070000", "4407.99.10", "9403 60", "94036000",
+    "940161", "9401.61.00", "9401619010", "9401 91", "94019110", 94019190, "94013101",
+  ]) {
     assert.equal(classifyHsn(value), "required", String(value));
   }
-  for (const value of ["9403 20 00", "94019110", "94013101", "49010000", "44220000"]) {
+  for (const value of ["9403 20 00", "94017100", "94013200", "49010000", "44220000"]) {
     assert.equal(classifyHsn(value), "not_required", value);
   }
-  for (const value of [undefined, "", "9403", "9401 91", "94A360", "940360/00"]) {
+  for (const value of [undefined, "", "94", "9403", "94016", "94A360", "940360/00"]) {
     assert.equal(classifyHsn(value), "needs_hsn_review", String(value));
   }
 });

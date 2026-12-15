@@ -88,7 +88,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   const mango = (await normal("/wood-species", { method: "POST", body: { name: "Mango", scientific_name: "Mangifera indica" }, expected: 201 })).data.data;
   const acacia = (await normal("/wood-species", { method: "POST", body: { name: "Acacia", scientific_name: "Acacia nilotica" }, expected: 201 })).data.data;
   const sampleId = oid();
-  await db.collection("samples").insertOne({ _id: sampleId, code: "SAMPLE-V2", description: "Stuffed sample", brand: "Giga", vendor: [{ vendor_id: vendorA, name: "Vendor A" }], timber_cft: 0.2, hs_code: "940360", species_composition: [{ species: new mongoose.Types.ObjectId(mango._id), share_bp: 10000 }], shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 3, invoice_number: "EXP-SAMPLE", stuffing_date: new Date("2026-10-21") }] });
+  await db.collection("samples").insertOne({ _id: sampleId, code: "SAMPLE-V2", description: "Stuffed sample", brand: "Giga", vendor: [{ vendor_id: vendorA, name: "Vendor A" }], timber_cft: 0.2, hs_code: "940161", species_composition: [{ species: new mongoose.Types.ObjectId(mango._id), share_bp: 10000 }], shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 3, invoice_number: "EXP-SAMPLE", stuffing_date: new Date("2026-10-21") }] });
   await normal("/wood-species", { method: "POST", body: { name: "mango", scientific_name: "Other name" }, expected: 409 });
   await normal(`/wood-species/${acacia._id}`, { method: "PATCH", body: { active: false } });
   assert.ok(!(await normal("/wood-species?query=Acacia")).data.data.length);
@@ -158,7 +158,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "94032000" } });
   const datedContainer = await containerRow("&from_date=2026-10-20&to_date=2026-10-20");
   assert.equal(datedContainer.total_quantity, 100);
-  assert.equal(datedContainer.eudr_status, "required", "The matching sample is outside the date filter");
+  assert.equal(datedContainer.eudr_status, "required", "The matching six-digit sample is outside the date filter");
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "940360" } });
 
   // Real state cookie, HTML handoff and signed redemption through the actual EUDR app.
@@ -228,7 +228,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   assert.deepEqual(restrictedRow.eudr_chain, { chain_id: chain._id });
   await eapi(`/chains/${privateChain._id}`, { expected: 404 });
   await db.collection("samples").deleteOne({ _id: privateSampleId });
-  await db.collection("samples").updateOne({ _id: sampleId }, { $set: { hs_code: "940360" } });
+  await db.collection("samples").updateOne({ _id: sampleId }, { $set: { hs_code: "940161" } });
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "940360" } });
   await db.collection("users").updateOne({ _id: admin }, { $set: { allowed_brands: [], allowed_vendors: ["all"] } });
   await db.collection("users").updateOne({ _id: admin }, { $set: { role: "user" } });
