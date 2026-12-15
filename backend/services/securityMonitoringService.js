@@ -74,13 +74,14 @@ const sanitizeMetadataValue = (value, depth = 0) => {
 
 const sanitizeMetadata = (metadata = {}) => sanitizeMetadataValue(metadata) || {};
 
+const istHourFormatter = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  hour12: false,
+  timeZone: "Asia/Kolkata",
+});
+
 const getIstHour = (date = new Date()) => {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    hour12: false,
-    timeZone: "Asia/Kolkata",
-  });
-  const parsed = Number.parseInt(formatter.format(date), 10);
+  const parsed = Number.parseInt(istHourFormatter.format(date), 10);
   return Number.isFinite(parsed) ? parsed : date.getHours();
 };
 
@@ -233,28 +234,24 @@ const logSecurityActivity = async (
   return activityLog;
 };
 
-const topEntries = (rows = [], field = "") => {
-  const counts = new Map();
-  rows.forEach((row) => {
-    const value = toCleanString(row?.[field]);
-    if (!value) return;
-    counts.set(value, Number(counts.get(value) || 0) + 1);
-  });
-  return [...counts.entries()]
+const topEntries = (counts) =>
+  [...counts.entries()]
     .sort((left, right) => right[1] - left[1])
     .slice(0, 5)
     .map(([value, count]) => ({ value, count }));
+
+const addDailyMetric = (totalsByDay, row, metricKey) => {
+  const dateKey = row.created_at?.toISOString?.().slice(0, 10);
+  if (!dateKey) return;
+
+  const value = Number(row.metadata?.[metricKey] || 1);
+  totalsByDay.set(
+    dateKey,
+    (totalsByDay.get(dateKey) || 0) + (Number.isFinite(value) ? value : 1),
+  );
 };
 
-const calculateDailyAverage = (rows = [], metricKey = "") => {
-  const totalsByDay = new Map();
-  rows.forEach((row) => {
-    const dateKey = row.created_at?.toISOString?.().slice(0, 10);
-    if (!dateKey) return;
-    const metadata = row.metadata || {};
-    const value = Number(metadata[metricKey] || 1);
-    totalsByDay.set(dateKey, Number(totalsByDay.get(dateKey) || 0) + (Number.isFinite(value) ? value : 1));
-  });
+const calculateDailyAverage = (totalsByDay) => {
   if (totalsByDay.size === 0) return 0;
   const total = [...totalsByDay.values()].reduce((sum, value) => sum + value, 0);
   return Number((total / totalsByDay.size).toFixed(2));
@@ -268,34 +265,47 @@ const recalculateUserBaseline = async (userId, { windowDays = 30 } = {}) => {
 
   const calculatedTo = new Date();
   const calculatedFrom = new Date(calculatedTo.getTime() - windowDays * 24 * 60 * 60 * 1000);
-  const rows = await SecurityActivityLog.find({
+  const cursor = SecurityActivityLog.find({
     user: normalizedUserId,
     created_at: { $gte: calculatedFrom, $lte: calculatedTo },
-  }).lean();
+  })
+    .select("ip device_hash created_at action metadata.rows metadata.records -_id")
+    .lean()
+    .cursor({ batchSize: 500 });
 
+  const ipCounts = new Map();
+  const deviceCounts = new Map();
   const hourCounts = new Map();
-  rows.forEach((row) => {
+  const exportsByDay = new Map();
+  const viewsByDay = new Map();
+
+  for await (const row of cursor) {
+    const ip = toCleanString(row.ip);
+    const device = toCleanString(row.device_hash);
     const hour = getIstHour(row.created_at || new Date());
-    hourCounts.set(hour, Number(hourCounts.get(hour) || 0) + 1);
-  });
+    if (ip) ipCounts.set(ip, (ipCounts.get(ip) || 0) + 1);
+    if (device) deviceCounts.set(device, (deviceCounts.get(device) || 0) + 1);
+    hourCounts.set(hour, (hourCounts.get(hour) || 0) + 1);
+
+    if (row.action === "export_excel") addDailyMetric(exportsByDay, row, "rows");
+    if (row.action === "view") addDailyMetric(viewsByDay, row, "records");
+  }
+
   const commonHours = [...hourCounts.entries()]
     .sort((left, right) => right[1] - left[1])
     .slice(0, 8)
     .map(([hour]) => hour)
     .sort((left, right) => left - right);
 
-  const exportRows = rows.filter((row) => row.action === "export_excel");
-  const viewRows = rows.filter((row) => row.action === "view");
-
   return UserSecurityBaseline.findOneAndUpdate(
     { user: normalizedUserId },
     {
       $set: {
-        top_ips: topEntries(rows, "ip"),
-        top_devices: topEntries(rows, "device_hash"),
+        top_ips: topEntries(ipCounts),
+        top_devices: topEntries(deviceCounts),
         common_hours: commonHours,
-        avg_daily_exports: calculateDailyAverage(exportRows, "rows"),
-        avg_daily_views: calculateDailyAverage(viewRows, "records"),
+        avg_daily_exports: calculateDailyAverage(exportsByDay),
+        avg_daily_views: calculateDailyAverage(viewsByDay),
         window_days: windowDays,
         calculated_from: calculatedFrom,
         calculated_to: calculatedTo,

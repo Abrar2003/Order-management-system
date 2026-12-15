@@ -551,7 +551,7 @@ const deleteObjectPrefix = async (prefix) => {
   }
 };
 
-const getObjectBuffer = async (key) => {
+const getObjectStream = async (key) => {
   if (!normalizeValue(key)) {
     throw new Error("Object key is required");
   }
@@ -567,39 +567,40 @@ const getObjectBuffer = async (key) => {
       }),
     );
 
-    const body = response?.Body;
-    if (!body) {
+    if (!response?.Body) {
       throw new Error("Object body is empty");
     }
 
-    if (typeof body.transformToByteArray === "function") {
-      const bytes = await body.transformToByteArray();
-      return {
-        buffer: Buffer.from(bytes),
-        contentType: String(response?.ContentType || "").trim(),
-        size: Number(response?.ContentLength || bytes.length || 0),
-      };
-    }
-
-    if (Buffer.isBuffer(body)) {
-      return {
-        buffer: body,
-        contentType: String(response?.ContentType || "").trim(),
-        size: Number(response?.ContentLength || body.length || 0),
-      };
-    }
-
-    const chunks = [];
-    for await (const chunk of body) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-
-    const buffer = Buffer.concat(chunks);
     return {
-      buffer,
-      contentType: String(response?.ContentType || "").trim(),
-      size: Number(response?.ContentLength || buffer.length || 0),
+      stream: response.Body,
+      contentType: String(response.ContentType || "").trim(),
+      size: Number(response.ContentLength || 0),
     };
+  } catch (error) {
+    throw new Error(
+      `Wasabi download failed: ${error?.message || String(error)}`,
+    );
+  }
+};
+
+const getObjectBuffer = async (key) => {
+  const { stream: body, contentType, size } = await getObjectStream(key);
+
+  try {
+    let buffer;
+    if (typeof body.transformToByteArray === "function") {
+      buffer = Buffer.from(await body.transformToByteArray());
+    } else if (Buffer.isBuffer(body)) {
+      buffer = body;
+    } else {
+      const chunks = [];
+      for await (const chunk of body) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      buffer = Buffer.concat(chunks);
+    }
+
+    return { buffer, contentType, size: size || buffer.length };
   } catch (error) {
     throw new Error(
       `Wasabi download failed: ${error?.message || String(error)}`,
@@ -800,6 +801,7 @@ module.exports = {
   abortMultipartUpload,
   copyObject,
   getObjectBuffer,
+  getObjectStream,
   getObjectMetadata,
   objectExists,
   getBucketCors,

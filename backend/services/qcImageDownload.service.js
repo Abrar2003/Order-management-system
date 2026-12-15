@@ -2,9 +2,10 @@ const path = require("path");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const os = require("os");
+const { pipeline } = require("node:stream/promises");
 const axios = require("axios");
 const archiver = require("archiver");
-const { getObjectBuffer, objectExists } = require("./wasabiStorage.service");
+const { getObjectStream, objectExists } = require("./wasabiStorage.service");
 
 const ZIP_COMPRESSION_LEVEL = Math.max(
   0,
@@ -12,7 +13,7 @@ const ZIP_COMPRESSION_LEVEL = Math.max(
 );
 const DOWNLOAD_CONCURRENCY = Math.max(
   1,
-  Number(process.env.QC_IMAGE_DOWNLOAD_CONCURRENCY || 24) || 24,
+  Number(process.env.QC_IMAGE_DOWNLOAD_CONCURRENCY || 4) || 4,
 );
 
 const normalizeText = (value) => String(value ?? "").trim();
@@ -98,7 +99,6 @@ const mapWithConcurrencyLimit = async (
 ) => {
   const safeItems = Array.isArray(items) ? items : [];
   const safeConcurrencyLimit = Math.max(1, Number(concurrencyLimit) || 1);
-  const results = new Array(safeItems.length);
   let nextIndex = 0;
 
   const workers = Array.from(
@@ -113,7 +113,7 @@ const mapWithConcurrencyLimit = async (
             return;
           }
 
-          results[currentIndex] = await mapper(
+          await mapper(
             safeItems[currentIndex],
             currentIndex,
           );
@@ -122,24 +122,21 @@ const mapWithConcurrencyLimit = async (
   );
 
   await Promise.all(workers);
-  return results;
 };
 
-const getLegacyUrlBuffer = async (url = "") => {
+const getLegacyUrlStream = async (url = "") => {
   const normalizedUrl = normalizeText(url);
   if (!normalizedUrl) {
     throw new Error("Legacy QC image URL is missing");
   }
 
   const response = await axios.get(normalizedUrl, {
-    responseType: "arraybuffer",
+    responseType: "stream",
     timeout: 30000,
   });
 
   return {
-    buffer: Buffer.from(response.data),
-    contentType: normalizeText(response?.headers?.["content-type"] || ""),
-    size: Number(response?.data?.byteLength || 0),
+    stream: response.data,
   };
 };
 
@@ -147,13 +144,13 @@ const fetchQcImageContent = async (
   image = {},
   {
     objectExistsFn = objectExists,
-    getObjectBufferFn = getObjectBuffer,
+    getObjectStreamFn = getObjectStream,
   } = {},
 ) => {
   const sourceKey = normalizeText(image?.storage?.source_key || "");
   if (sourceKey && await objectExistsFn(sourceKey)) {
     return {
-      ...(await getObjectBufferFn(sourceKey)),
+      ...(await getObjectStreamFn(sourceKey)),
       storageKey: sourceKey,
     };
   }
@@ -167,61 +164,18 @@ const fetchQcImageContent = async (
   );
   if (storageKey) {
     return {
-      ...(await getObjectBufferFn(storageKey)),
+      ...(await getObjectStreamFn(storageKey)),
       storageKey,
     };
   }
 
   const legacyUrl = normalizeText(image?.url || image?.link || "");
   if (legacyUrl) {
-    return getLegacyUrlBuffer(legacyUrl);
+    return getLegacyUrlStream(legacyUrl);
   }
 
   throw new Error("QC image storage reference is missing");
 };
-
-const createArchiveWriteCompletion = (archive, outputStream) =>
-  new Promise((resolve, reject) => {
-    let settled = false;
-    let outputFinished = false;
-
-    const cleanup = () => {
-      archive.off("error", handleError);
-      outputStream.off("error", handleError);
-      outputStream.off("finish", handleFinish);
-      outputStream.off("close", handleClose);
-    };
-
-    const settle = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      callback(value);
-    };
-
-    function handleError(error) {
-      settle(reject, error);
-    }
-
-    function handleFinish() {
-      outputFinished = true;
-      settle(resolve);
-    }
-
-    function handleClose() {
-      if (!outputFinished) {
-        settle(
-          reject,
-          new Error("QC image download stream closed before completion"),
-        );
-      }
-    }
-
-    archive.on("error", handleError);
-    outputStream.on("error", handleError);
-    outputStream.on("finish", handleFinish);
-    outputStream.on("close", handleClose);
-  });
 
 const streamQcImagesArchive = async ({
   images = [],
@@ -239,74 +193,90 @@ const streamQcImagesArchive = async ({
     throw new Error("A writable archive output stream is required");
   }
 
+  const stagingDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), "oms-qc-download-"));
   const archive = archiver("zip", {
     store: ZIP_COMPRESSION_LEVEL === 0,
     zlib: { level: ZIP_COMPRESSION_LEVEL },
   });
+  archive.on("warning", (error) => archive.destroy(error));
   const usedNames = new Set();
   const failures = [];
   let downloadedCount = 0;
   const safeConcurrency = Math.max(1, Number(concurrency) || DOWNLOAD_CONCURRENCY);
-  const archiveWriteCompletion = createArchiveWriteCompletion(
-    archive,
-    outputStream,
-  );
 
-  archive.pipe(outputStream);
+  const appendImages = async () => {
+    await mapWithConcurrencyLimit(safeImages, safeConcurrency, async (image, index) => {
+      if (archive.destroyed) return;
 
-  await mapWithConcurrencyLimit(
-    safeImages,
-    safeConcurrency,
-    async (image, index) => {
-      const fallbackArchiveEntryName = buildArchiveEntryName(image, index);
-
+      const imagePath = path.join(stagingDirectory, String(index));
+      let storageKey;
       try {
-        const objectData = await fetchImageContent(image);
-        const uniqueArchiveEntryName = ensureUniqueArchiveEntryName(
-          buildArchiveEntryName(image, index, objectData?.storageKey),
-          usedNames,
-        );
-        archive.append(objectData.buffer, {
-          name: uniqueArchiveEntryName,
-          store: true,
-        });
-        downloadedCount += 1;
+        const object = await fetchImageContent(image);
+        storageKey = object.storageKey;
+        // Finish reading each object before adding it, so a failed transfer
+        // can go in the error manifest without corrupting the ZIP.
+        await pipeline(object.stream, fs.createWriteStream(imagePath));
       } catch (error) {
-        failures.push(
-          `${fallbackArchiveEntryName}: ${error?.message || "Failed to load image from storage"}`,
-        );
+        const entryName = buildArchiveEntryName(image, index);
+        failures.push(`${entryName}: ${error?.message || "Failed to load image from storage"}`);
+        return;
       }
-    },
-  );
 
-  if (failures.length > 0) {
-    archive.append(
-      Buffer.from(
-        [
-          downloadedCount === 0
-            ? "The selected QC images could not be added to this archive."
-            : "Some selected QC images could not be added to this archive.",
-          "",
-          ...failures,
-        ].join("\n"),
-        "utf8",
-      ),
-      {
-        name: "_download-errors.txt",
-        store: true,
-      },
-    );
-  }
+      if (archive.destroyed) return;
+      const entryName = ensureUniqueArchiveEntryName(
+        buildArchiveEntryName(image, index, storageKey),
+        usedNames,
+      );
+      archive.file(imagePath, { name: entryName, store: true });
+      downloadedCount += 1;
+    });
 
-  await archive.finalize();
-  await archiveWriteCompletion;
+    if (archive.destroyed) return;
 
-  return {
-    archiveFileName: buildArchiveFileName(archiveLabel),
-    downloadedCount,
-    failedCount: failures.length,
-    archiveBytes: archive.pointer(),
+    if (failures.length > 0) {
+      archive.append(
+        Buffer.from(
+          [
+            downloadedCount === 0
+              ? "The selected QC images could not be added to this archive."
+              : "Some selected QC images could not be added to this archive.",
+            "",
+            ...failures,
+          ].join("\n"),
+          "utf8",
+        ),
+        { name: "_download-errors.txt", store: true },
+      );
+    }
+
+    archive.finalize().catch((error) => archive.destroy(error));
   };
+
+  try {
+    // Wait for in-flight downloads to close before deleting their temp files,
+    // including when the ZIP output fails or is canceled.
+    const results = await Promise.allSettled([
+      pipeline(archive, outputStream).catch((error) => {
+        archive.abort();
+        throw error;
+      }),
+      appendImages().catch((error) => {
+        archive.destroy(error);
+        throw error;
+      }),
+    ]);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+
+    return {
+      archiveFileName: buildArchiveFileName(archiveLabel),
+      downloadedCount,
+      failedCount: failures.length,
+      archiveBytes: archive.pointer(),
+    };
+  } finally {
+    await fsp.rm(stagingDirectory, { recursive: true, force: true, maxRetries: 3 });
+  }
 };
 
 const createQcImagesArchiveFile = async ({
@@ -316,7 +286,8 @@ const createQcImagesArchiveFile = async ({
   concurrency = DOWNLOAD_CONCURRENCY,
 } = {}) => {
   const archivePath = createTempArchivePath(archiveLabel);
-  const outputStream = fs.createWriteStream(archivePath);
+  const archiveFile = await fsp.open(archivePath, "wx");
+  const outputStream = archiveFile.createWriteStream();
 
   try {
     const result = await streamQcImagesArchive({

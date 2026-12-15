@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { Readable } = require("node:stream");
 const AdmZip = require("adm-zip");
 
 const {
@@ -37,7 +38,7 @@ test("streams QC image archives with unique names and failure manifest", async (
         }
 
         return {
-          buffer: Buffer.from(`image:${image.key}`),
+          stream: Readable.from([Buffer.from(`image:${image.key}`)]),
           contentType: "image/jpeg",
           size: 16,
         };
@@ -80,7 +81,7 @@ test("creates a complete QC image archive file before download response", async 
         { originalName: "side.jpg", key: "qc-images/side.jpg" },
       ],
       fetchImageContent: async (image) => ({
-        buffer: Buffer.from(`image:${image.key}`),
+        stream: Readable.from([Buffer.from(`image:${image.key}`)]),
         contentType: "image/jpeg",
         size: 16,
       }),
@@ -113,9 +114,9 @@ test("downloads a retained source image instead of its WebP preview", async () =
     },
     {
       objectExistsFn: async (key) => key === sourceKey,
-      getObjectBufferFn: async (key) => {
+      getObjectStreamFn: async (key) => {
         fetchedKey = key;
-        return { buffer: Buffer.from("original"), contentType: "image/jpeg", size: 8 };
+        return { stream: Readable.from([Buffer.from("original")]), contentType: "image/jpeg", size: 8 };
       },
     },
   );
@@ -135,7 +136,7 @@ test("downloads a retained source image instead of its WebP preview", async () =
     },
     {
       objectExistsFn: async () => false,
-      getObjectBufferFn: async (key) => ({ buffer: Buffer.from(key), size: key.length }),
+      getObjectStreamFn: async (key) => ({ stream: Readable.from([Buffer.from(key)]), size: key.length }),
     },
   );
 
@@ -164,4 +165,34 @@ test("does not create a download file when every selected QC image fails", async
     }),
     /could not be loaded from storage/,
   );
+});
+
+test("keeps the archive valid when an image stream fails partway through", async () => {
+  let archivePath = "";
+  try {
+    const result = await createQcImagesArchiveFile({
+      archiveLabel: "QC partial download",
+      images: [
+        { key: "broken.jpg" },
+        { key: "good.jpg" },
+      ],
+      fetchImageContent: async ({ key }) => ({
+        stream: Readable.from((async function* () {
+          yield Buffer.from(key);
+          if (key === "broken.jpg") throw new Error("stream interrupted");
+        })()),
+      }),
+    });
+    archivePath = result.archivePath;
+
+    const zip = new AdmZip(archivePath);
+    assert.deepEqual(zip.getEntries().map((entry) => entry.entryName).sort(), [
+      "_download-errors.txt",
+      "good.jpg",
+    ]);
+    assert.equal(zip.readAsText("good.jpg"), "good.jpg");
+    assert.match(zip.readAsText("_download-errors.txt"), /broken\.jpg: stream interrupted/);
+  } finally {
+    if (archivePath) fs.rmSync(archivePath, { force: true });
+  }
 });

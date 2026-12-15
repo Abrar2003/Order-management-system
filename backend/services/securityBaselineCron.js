@@ -7,6 +7,8 @@ let baselineTask = null;
 
 const startSecurityBaselineCron = () => {
   if (baselineTask) return baselineTask;
+  // Only one PM2 web instance should run the nightly job.
+  if ((process.env.NODE_APP_INSTANCE ?? "0") !== "0") return null;
 
   baselineTask = cron.schedule(
     "30 2 * * *",
@@ -20,6 +22,7 @@ const startSecurityBaselineCron = () => {
     },
     {
       timezone: "Asia/Kolkata",
+      noOverlap: true,
     },
   );
 
