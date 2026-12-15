@@ -77,7 +77,7 @@ const {
 } = require("../services/packedGoods.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
 const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
-const { getContainerEudrStatuses } = require("../services/containerEudr.service");
+const { classifyHsn, getContainerEudrStatuses } = require("../services/containerEudr.service");
 const { getContainerChainLinks } = require("../integrations/eudrV2.chains");
 const { key: eudrContainerKey } = require("../integrations/eudrV2.source");
 const { buildOrdersByBrandReport } = require("../services/ordersByBrandReport");
@@ -3806,7 +3806,7 @@ const buildLatestShipmentInspectionByQcId = (inspections = []) =>
     return byQcId;
   }, new Map());
 
-const mapOrdersToShipmentRows = (orders = []) =>
+const mapOrdersToShipmentRows = (orders = [], includeItemHsn = false) =>
   orders.flatMap((order) => {
     const shipmentEntries = Array.isArray(order?.shipment)
       ? order.shipment
@@ -3838,6 +3838,7 @@ const mapOrdersToShipmentRows = (orders = []) =>
       },
       item_code: order?.item?.item_code || "",
       description: order?.item?.description || "",
+      ...(includeItemHsn ? { hs_code: order?.itemDoc?.hs_code } : {}),
       order_quantity: normalizedOrderQuantity,
       shipment: shipmentEntries,
       status: order?.status || "",
@@ -4074,6 +4075,7 @@ const getShipmentSortValue = (row, sortBy) => {
 
 const getShipmentDataset = async ({
   brand,
+  includeItemHsn = false,
   includeVendorRefs = false,
   vendor,
   orderId,
@@ -4149,6 +4151,7 @@ const getShipmentDataset = async ({
           .select(
             [
               "code",
+              ...(includeItemHsn ? ["hs_code"] : []),
               "timber_cft",
               "cbm",
               "inspected_item_sizes",
@@ -4231,7 +4234,7 @@ const getShipmentDataset = async ({
     });
 
   const rows = [
-    ...mapOrdersToShipmentRows(derivedOrders),
+    ...mapOrdersToShipmentRows(derivedOrders, includeItemHsn),
     ...mapSamplesToShipmentRows(samples, includeVendorRefs),
   ];
 
@@ -4413,6 +4416,7 @@ const getContainerDataset = async ({
   const shipmentData = await getShipmentDataset({
     brand,
     vendor,
+    includeItemHsn: includeItemDetails,
     includeVendorRefs: true,
     container,
     fromDate,
@@ -4493,6 +4497,8 @@ const getContainerDataset = async ({
     existingGroup.item_details?.push({
       shipment_id: row.shipment_id,
       item_code: row.item_code,
+      hs_code: row.hs_code ?? null,
+      eudr_match: classifyHsn(row.hs_code) === "required",
       description: row.description,
       quantity: row.quantity,
       status: row.status,

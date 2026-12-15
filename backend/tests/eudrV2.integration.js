@@ -147,18 +147,23 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   assert.deepEqual(await db.collection("items").findOne({ _id: itemId }), before);
   for (const route of ["/eudr", "/eudr/capabilities", "/integrations/eudr/launch", "/integrations/eudr/redeem"]) await call(oms, route, { expected: 404 });
 
-  const containersPath = "/orders/containers?include_eudr_status=true&container=TEST-V2-001";
+  const containersPath = "/orders/containers?include_eudr_status=true&include_item_details=true&container=TEST-V2-001";
   const containerRow = async (query = "") => {
     const { data } = await normal(containersPath + query);
     assert.equal(data.eudr_chain_lookup_unavailable, false);
     assert.equal(data.data.length, 1);
     return data.data[0];
   };
-  assert.equal((await containerRow()).eudr_chain, null);
+  const initialContainer = await containerRow();
+  assert.equal(initialContainer.eudr_chain, null);
+  const detailCodes = new Map(initialContainer.item_details.map(item => [item.item_code, [item.hs_code, item.eudr_match]]));
+  assert.deepEqual(detailCodes.get("96517"), ["940360", true]);
+  assert.deepEqual(detailCodes.get("SAMPLE-V2"), ["940161", true]);
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "94032000" } });
   const datedContainer = await containerRow("&from_date=2026-10-20&to_date=2026-10-20");
   assert.equal(datedContainer.total_quantity, 100);
   assert.equal(datedContainer.eudr_status, "required", "The matching six-digit sample is outside the date filter");
+  assert.deepEqual(datedContainer.item_details.map(item => [item.hs_code, item.eudr_match]), [["94032000", false]]);
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "940360" } });
 
   // Real state cookie, HTML handoff and signed redemption through the actual EUDR app.

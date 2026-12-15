@@ -43,6 +43,13 @@ module.exports = async function browserWorkflow({ oms, eudr, uiPort, acaciaId, g
     await page.waitForFunction(() => window.location.pathname === "/");
 
     await page.goto(ui + "/containers", { waitUntil: "networkidle0" });
+    await page.locator('[aria-label="Item details for container TEST-V2-001"]').click();
+    const itemTable = 'table[aria-label="Items for container TEST-V2-001"]';
+    await page.waitForSelector(itemTable);
+    assert.match(await page.$eval(itemTable, table => table.querySelector("thead").textContent), /Item CodeHSN/);
+    assert.ok(await page.$$eval(`${itemTable} tbody tr`, rows => rows.some(row =>
+      row.cells[0].textContent === "SAMPLE-V2" && /940161\s*EUDR match/.test(row.cells[1].textContent),
+    )));
     const chainLink = 'a[href*="/auth/launch?container="]';
     await page.waitForSelector(chainLink);
     assert.equal(await page.$eval(chainLink, link => link.textContent.trim()), "EUDR chain started");

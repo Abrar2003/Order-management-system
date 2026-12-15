@@ -864,6 +864,7 @@ const Containers = () => {
                                     <thead className="table-primary">
                                       <tr>
                                         <th scope="col">Item Code</th>
+                                        <th scope="col">HSN</th>
                                         <th scope="col">Description</th>
                                         <th scope="col">Shipped Quantity</th>
                                         <th scope="col">Current Status</th>
@@ -874,6 +875,14 @@ const Containers = () => {
                                         row.item_details.map((item) => (
                                           <tr key={item.shipment_id}>
                                             <td>{item.item_code || "N/A"}</td>
+                                            <td className="text-nowrap">
+                                              {item.hs_code || "—"}
+                                              {item.eudr_match && (
+                                                <span className="container-eudr-required fw-semibold small d-block">
+                                                  EUDR match
+                                                </span>
+                                              )}
+                                            </td>
                                             <td>{item.description || "N/A"}</td>
                                             <td>{item.quantity}</td>
                                             <td>{item.status}</td>
@@ -881,7 +890,7 @@ const Containers = () => {
                                         ))
                                       ) : (
                                         <tr>
-                                          <td colSpan={4} className="text-center">No items found</td>
+                                          <td colSpan={5} className="text-center">No items found</td>
                                         </tr>
                                       )}
                                     </tbody>
