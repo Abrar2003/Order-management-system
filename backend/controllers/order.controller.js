@@ -77,6 +77,9 @@ const {
 } = require("../services/packedGoods.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
 const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
+const { getContainerEudrStatuses } = require("../services/containerEudr.service");
+const { getContainerChainLinks } = require("../integrations/eudrV2.chains");
+const { key: eudrContainerKey } = require("../integrations/eudrV2.source");
 const { buildOrdersByBrandReport } = require("../services/ordersByBrandReport");
 const { renderPdf } = require("../services/pdfRenderer");
 const {
@@ -11160,11 +11163,28 @@ exports.getContainersDb = async (req, res) => {
       user: req.user,
     });
 
+    const includeEudrStatus = req.query.include_eudr_status === "true";
+    let chainLookupUnavailable = false;
+    if (includeEudrStatus) {
+      const containers = containerData.rows.map((row) => row.container);
+      const [statuses, chains] = await Promise.all([
+        getContainerEudrStatuses(containers, req.user, ACTIVE_ORDER_MATCH),
+        getContainerChainLinks(containers, req.user),
+      ]);
+      chainLookupUnavailable = chains.unavailable;
+      for (const row of containerData.rows) {
+        const containerKey = eudrContainerKey(row.container);
+        row.eudr_status = statuses.get(containerKey);
+        row.eudr_chain = chains.links.get(containerKey) || null;
+      }
+    }
+
     return res.status(200).json({
       success: true,
       count: containerData.rows.length,
       data: containerData.rows,
       summary: containerData.summary,
+      ...(includeEudrStatus ? { eudr_chain_lookup_unavailable: chainLookupUnavailable } : {}),
       filters: { ...containerData.filters, weekly_report_brands: normalizeDistinctValues([...orderBrands, ...sampleBrands]) },
     });
   } catch (error) {

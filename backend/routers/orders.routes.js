@@ -76,6 +76,7 @@ const {
 
 const router = express.Router();
 const invalidateOrdersOnSuccess = invalidateCacheOnSuccess(invalidateOrderCaches);
+const cacheContainers = cacheRoute("orders", SHORT_CACHE_TTL);
 
 router.post(
   "/upload-orders",
@@ -289,7 +290,11 @@ router.get(
   "/containers",
   authenticate,
   requirePermission("containers", "view"),
-  cacheRoute("orders", SHORT_CACHE_TTL),
+  (req, res, next) => {
+    if (req.query.include_eudr_status !== "true") return cacheContainers(req, res, next);
+    res.set("Cache-Control", "private, no-store");
+    return next();
+  },
   getContainersDb,
 );
 

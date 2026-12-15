@@ -1829,6 +1829,23 @@ button.items-action-btn-success:hover,
   vertical-align: middle;
 }
 
+.container-eudr-required {
+  color: #b42318;
+}
+
+a.container-eudr-chain-link {
+  color: #0046a8;
+  text-decoration: underline;
+}
+
+:root[data-theme="dark"] .container-eudr-required {
+  color: #ff9b91;
+}
+
+:root[data-theme="dark"] a.container-eudr-chain-link {
+  color: #80bfff;
+}
+
 .responsive-table-shell {
   overflow-x: auto;
   overflow-y: auto;

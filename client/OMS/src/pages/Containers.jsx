@@ -56,6 +56,28 @@ const getCheckedStatusClassName = (status) => {
   return "text-secondary fw-semibold";
 };
 
+function ContainerEudrStatus({ row }) {
+  const chain = row.eudr_chain;
+  if (chain) {
+    const base = import.meta.env.VITE_EUDR_V2_URL || "/eudr-tool/";
+    const params = new URLSearchParams(
+      chain.chain_id ? { chain: chain.chain_id } : { container: chain.container_key },
+    );
+    return (
+      <a
+        className="container-eudr-chain-link fw-semibold"
+        href={base.replace(/\/$/, "") + "/api/auth/launch?" + params}
+        onClick={(event) => event.stopPropagation()}
+      >
+        EUDR chain started
+      </a>
+    );
+  }
+  if (row.eudr_status === "required") return <span className="container-eudr-required fw-semibold">EUDR required</span>;
+  if (row.eudr_status === "needs_hsn_review") return "Needs HSN review";
+  return row.eudr_status === "not_required" ? "Not required" : "—";
+}
+
 const Containers = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -70,6 +92,7 @@ const Containers = () => {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [chainLookupUnavailable, setChainLookupUnavailable] = useState(false);
   const [success, setSuccess] = useState("");
   const [containerSearch, setContainerSearch] = useState(() =>
     normalizeSearchParam(searchParams.get("container")),
@@ -123,7 +146,7 @@ const Containers = () => {
   const [sortBy, setSortBy] = useState("shippingEtd");
   const [sortOrder, setSortOrder] = useState("asc");
   const [expandedContainer, setExpandedContainer] = useState(null);
-  const columnCount = canUpdateContainers ? 11 : 10;
+  const columnCount = canUpdateContainers ? 12 : 11;
   const [selectedContainer, setSelectedContainer] = useState(null);
   const [containerUpdate, setContainerUpdate] = useState({
     container: "",
@@ -160,6 +183,7 @@ const Containers = () => {
     try {
       setLoading(true);
       setError("");
+      setChainLookupUnavailable(false);
 
       const response = await api.get("/orders/containers", {
         params: {
@@ -171,10 +195,12 @@ const Containers = () => {
           from_date: fromDateFilter,
           to_date: toDateFilter,
           include_item_details: true,
+          include_eudr_status: true,
         },
       });
 
       setRows(Array.isArray(response?.data?.data) ? response.data.data : []);
+      setChainLookupUnavailable(response?.data?.eudr_chain_lookup_unavailable === true);
       setSummary(response?.data?.summary || { total: 0 });
       setFilterOptions({
         brands: Array.isArray(response?.data?.filters?.brands)
@@ -669,6 +695,12 @@ const Containers = () => {
           </div>
         )}
 
+        {chainLookupUnavailable && (
+          <div className="alert alert-warning mb-3" role="status">
+            EUDR chain links are temporarily unavailable.
+          </div>
+        )}
+
         <div className="card om-card">
           <div className="card-body p-0">
             {loading ? (
@@ -739,6 +771,7 @@ const Containers = () => {
                           onClick={() => handleSortColumn("checkedStatus", "asc")}
                         />
                       </th>
+                      <th scope="col">EUDR Required</th>
                       <th>
                         <SortHeaderButton
                           label="Item Count"
@@ -803,6 +836,7 @@ const Containers = () => {
                                   {row.checked_status || "Checking Pending"}
                                 </span>
                               </td>
+                              <td><ContainerEudrStatus row={row} /></td>
                               <td>{row.item_count ?? 0}</td>
                               <td>{(Number(row.total_cbm) ?? 0).toFixed(2)}</td>
                               {canUpdateContainers && (

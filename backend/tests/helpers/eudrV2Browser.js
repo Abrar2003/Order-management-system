@@ -5,8 +5,9 @@ module.exports = async function browserWorkflow({ oms, eudr, uiPort, acaciaId, g
   const dist = path.resolve(__dirname, "../../../.tmp/v2-oms-dist");
   assert.ok(fs.existsSync(path.join(dist, "index.html")), "Build the OMS browser-test bundle with VITE_API_BASE_URL=/api first");
   const server = http.createServer((req, res) => {
-    if (req.url.startsWith("/api/") || req.url.startsWith("/socket.io")) {
-      const upstream = http.request(new URL(req.url.replace(/^\/api/, ""), oms), { method: req.method, headers: req.headers }, response => { res.writeHead(response.statusCode, response.headers); response.pipe(res); });
+    const isEudr = req.url.startsWith("/eudr-tool/");
+    if (isEudr || req.url.startsWith("/api/") || req.url.startsWith("/socket.io")) {
+      const upstream = http.request(new URL(req.url.replace(/^\/api/, ""), isEudr ? eudr : oms), { method: req.method, headers: req.headers }, response => { res.writeHead(response.statusCode, response.headers); response.pipe(res); });
       upstream.on("error", () => { res.statusCode = 502; res.end(); }); req.pipe(upstream); return;
     }
     let file = path.resolve(dist, "." + new URL(req.url, "http://localhost").pathname);
@@ -40,13 +41,41 @@ module.exports = async function browserWorkflow({ oms, eudr, uiPort, acaciaId, g
     await page.locator('.signin-page-shell button[type="submit"]').click();
     await page.waitForSelector(".brand-scope-card form"); await page.$eval(".brand-scope-card form", form => form.requestSubmit());
     await page.waitForFunction(() => window.location.pathname === "/");
+
+    await page.goto(ui + "/containers", { waitUntil: "networkidle0" });
+    const chainLink = 'a[href*="/auth/launch?container="]';
+    await page.waitForSelector(chainLink);
+    assert.equal(await page.$eval(chainLink, link => link.textContent.trim()), "EUDR chain started");
+    assert.equal(await page.$eval(chainLink, link => getComputedStyle(link).textDecorationLine), "underline");
+    const { blue, red } = await page.evaluate(() => {
+      const color = selector => getComputedStyle(document.querySelector(selector)).color.match(/\d+/g).map(Number);
+      return { blue: color(".container-eudr-chain-link"), red: color(".container-eudr-required") };
+    });
+    assert.ok(blue[2] > blue[0] && blue[2] > blue[1]);
+    assert.ok(red[0] > red[1] && red[0] > red[2]);
+    await page.locator(chainLink).click();
+    try {
+      await page.waitForFunction(() => location.hash.startsWith("#chains?container=") && document.querySelectorAll("tbody tr").length === 2, { timeout: 12000 });
+    } catch (error) {
+      const observation = await page.evaluate(() => ({
+        location: location.origin + location.pathname + location.hash,
+        text: document.body.innerText.slice(0, 750),
+      }));
+      throw new Error("EUDR filtered launch did not load: " + JSON.stringify({ ...observation, errors }), { cause: error });
+    }
+    assert.ok(await page.$$eval("tbody tr", rows => rows.every(row => row.textContent.includes("TEST-V2-001"))));
+    await page.locator(".table-link").click();
+    await page.waitForSelector("details.source-details");
+    await page.reload({ waitUntil: "networkidle0" });
+    await page.waitForSelector("details.source-details");
+
     await page.goto(ui + "/settings/wood-species", { waitUntil: "networkidle0" });
     await page.type("#wood-common", "Teak"); await page.type("#wood-scientific", "Tectona grandis");
     const created = page.waitForResponse(response => response.url().endsWith("/api/wood-species") && response.request().method() === "POST");
     await page.$eval("main form", form => form.requestSubmit()); assert.equal((await created).status(), 201);
     await page.waitForFunction(() => document.querySelector("tbody")?.innerText.includes("Teak"));
-    await page.goto(ui + "/items", { waitUntil: "networkidle0" });
-    await page.waitForSelector('[title="Edit item"]'); await page.locator('[title="Edit item"]').click();
+    await page.goto(ui + "/pis", { waitUntil: "networkidle0" });
+    await page.locator('::-p-xpath(//button[normalize-space(.)="Update PIS"])').click();
     await page.waitForSelector('input[id$="volume"]');
     await page.select('select[id$="unit"]', "cft");
     await page.locator('input[id$="volume"]').fill("0.5");
@@ -57,9 +86,10 @@ module.exports = async function browserWorkflow({ oms, eudr, uiPort, acaciaId, g
     await page.locator('input[id$="hs"]').fill("9403 60");
     assert.match(await page.$eval('fieldset', node => node.innerText), /100\.00%/);
     await page.screenshot({ path: path.resolve(__dirname, "../../../.tmp/v2-oms-wood.png"), fullPage: true });
-    const saved = page.waitForResponse(response => /\/api\/items\/[a-f0-9]{24}$/.test(new URL(response.url()).pathname) && response.request().method() === "PATCH");
-    await page.evaluate(() => [...document.querySelectorAll("button")].find(button => button.textContent.trim() === "Save Item").click());
+    const saved = page.waitForResponse(response => /\/api\/items\/[a-f0-9]{24}\/pis$/.test(new URL(response.url()).pathname) && response.request().method() === "PATCH");
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(button => button.textContent.trim() === "Save PIS").click());
     assert.equal((await saved).status(), 200, "Item metadata did not save from the normal editor");
+
     await page.goto(eudr + "/eudr-tool/api/auth/launch", { waitUntil: "networkidle0" });
     await page.waitForSelector(".page-heading h1");
     assert.equal(await page.$eval(".page-heading h1", node => node.textContent), "Chains");
