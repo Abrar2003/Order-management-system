@@ -1,5 +1,3 @@
-import { io } from "socket.io-client";
-
 const normalizeText = (value) => String(value || "").trim();
 
 const resolveSocketBaseUrl = () => {
@@ -28,9 +26,9 @@ let notificationSocket = null;
 export const reconnectNotificationSocket = () => notificationSocket?.disconnect().connect();
 export const disconnectNotificationSocket = () => notificationSocket?.disconnect();
 
-export const connectNotificationSocket = () => {
+export const connectNotificationSocket = (createSocket) => {
   if (!notificationSocket) {
-    notificationSocket = io(resolveSocketBaseUrl(), {
+    notificationSocket = createSocket(resolveSocketBaseUrl(), {
       autoConnect: false,
       withCredentials: true,
       // A single WebSocket works across PM2 workers without polling session affinity.

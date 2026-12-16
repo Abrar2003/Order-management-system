@@ -1,7 +1,8 @@
+import { io } from "socket.io-client";
 import { connectNotificationSocket as connectSocket } from "../realtime/notificationSocket";
 
 export const connectNotificationSocket = () => {
-  return connectSocket();
+  return connectSocket(io);
 };
 
 export const leaveNotificationSocket = (socket) => {
