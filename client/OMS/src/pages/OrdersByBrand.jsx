@@ -7,7 +7,7 @@ import OrderEtdWithHistory from "../components/OrderEtdWithHistory";
 import SortHeaderButton from "../components/SortHeaderButton";
 import { downloadPdfResponse } from "../services/pdfExport.service";
 import { formatDateDDMMYYYY } from "../utils/date";
-import { formatCbm, resolvePreferredCbm } from "../utils/cbm";
+import { formatCbm, formatPositiveCbm, resolvePreferredCbm } from "../utils/cbm";
 import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
 import { areSearchParamsEquivalent } from "../utils/searchParams";
 import "../App.css";
@@ -391,6 +391,8 @@ const OrdersByBrand = () => {
                                       <th scope="col">Item Code</th>
                                       <th scope="col">Description</th>
                                       <th scope="col">Quantity</th>
+                                      <th scope="col">Item CBM</th>
+                                      <th scope="col">Total CBM</th>
                                       <th scope="col">Current Status</th>
                                     </tr>
                                   </thead>
@@ -401,12 +403,14 @@ const OrdersByBrand = () => {
                                           <td>{item.item_code || "N/A"}</td>
                                           <td>{item.description || "N/A"}</td>
                                           <td>{item.quantity}</td>
+                                          <td>{formatPositiveCbm(item.item_cbm, "N/A")}</td>
+                                          <td>{formatPositiveCbm(item.cbm, "N/A")}</td>
                                           <td>{item.status}</td>
                                         </tr>
                                       ))
                                     ) : (
                                       <tr>
-                                        <td colSpan="4" className="text-center">No items found</td>
+                                        <td colSpan="6" className="text-center">No items found</td>
                                       </tr>
                                     )}
                                   </tbody>

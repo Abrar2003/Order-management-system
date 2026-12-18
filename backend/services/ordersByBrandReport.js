@@ -4,11 +4,7 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[character]);
 
-const cbmFormat = new Intl.NumberFormat("en-GB", {
-  useGrouping: false,
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6,
-});
+const formatCbm = (value) => Number(value).toFixed(2);
 
 const buildOrdersByBrandReport = (orders, { brand, vendor }) => {
   const context = [brand, vendor].filter(Boolean).map(escapeHtml).join(" / ");
@@ -33,7 +29,7 @@ const buildOrdersByBrandReport = (orders, { brand, vendor }) => {
               </tr>
               <tr class="po-summary">
                 <td>${escapeHtml(order.order_id)}</td><td>${order.items}</td>
-                <td>${cbmFormat.format(order.total_cbm)}</td><td>${cbmFormat.format(order.total_pending_cbm)}</td>
+                <td>${formatCbm(order.total_cbm)}</td><td>${formatCbm(order.total_pending_cbm)}</td>
                 <td>${formatDateOnlyDDMMYYYY(order.order_date, "N/A")}</td>
                 <td>${formatDateOnlyDDMMYYYY(order.ETD, "N/A")}</td>
                 <td>${formatDateOnlyDDMMYYYY(order.revised_ETD, "N/A")}</td>
@@ -49,8 +45,8 @@ const buildOrdersByBrandReport = (orders, { brand, vendor }) => {
                   <td>${escapeHtml(item.item_code || "N/A")}</td>
                   <td colspan="3">${escapeHtml(item.description || "N/A")}</td>
                   <td class="number">${item.quantity}</td>
-                  <td class="number">${item.item_cbm > 0 ? cbmFormat.format(item.item_cbm) : "N/A"}</td>
-                  <td class="number">${item.cbm > 0 ? cbmFormat.format(item.cbm) : "N/A"}</td>
+                  <td class="number">${item.item_cbm > 0 ? formatCbm(item.item_cbm) : "N/A"}</td>
+                  <td class="number">${item.cbm > 0 ? formatCbm(item.cbm) : "N/A"}</td>
                 </tr>
               `).join("")}
             </tbody>

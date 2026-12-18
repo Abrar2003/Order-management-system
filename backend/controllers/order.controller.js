@@ -3246,7 +3246,7 @@ const comparePoBucketRows = (
 const getPoGroupKey = (order) =>
   normalizeOrderKey(order?.order_id) || String(order?._id || "").trim();
 
-const calculateExportLineCbm = (item, quantity, summary) => {
+const calculateBrandOrderLineCbm = (item, quantity, summary) => {
   if (summary.source === "inspected_box") return summary.total || 0;
 
   const cbm = item?.cbm;
@@ -3502,7 +3502,7 @@ const buildPoBucketDataset = async ({
     const calculateLineCbm = (quantity) => {
       if (!(quantity > 0)) return 0;
       const summary = resolveOrderRowCbmSummary(itemDoc, quantity, null, { preferInspected: true });
-      return exportOrderIds ? calculateExportLineCbm(itemDoc, quantity, summary) : summary.total || 0;
+      return includeItemDetails ? calculateBrandOrderLineCbm(itemDoc, quantity, summary) : summary.total || 0;
     };
     const totalLineCbm = calculateLineCbm(lineProgress.order_quantity);
     groupedEntry.item_details?.push({
@@ -3510,7 +3510,8 @@ const buildPoBucketDataset = async ({
       description: normalizeLooseString(orderEntry?.item?.description),
       quantity: lineProgress.order_quantity,
       status: lineProgress.status,
-      ...(exportOrderIds ? { item_cbm: calculateLineCbm(1), cbm: totalLineCbm } : {}),
+      item_cbm: calculateLineCbm(1),
+      cbm: totalLineCbm,
     });
     groupedEntry.total_cbm += totalLineCbm;
     const shippedCbm = (
