@@ -186,7 +186,7 @@ test("packed order filter excludes partially shipped POs", async (t) => {
   ]);
 });
 
-test("brand PDF groups selected POs and prioritizes inspected line CBM over PIS", async (t) => {
+test("brand PDF groups selected POs and shows item and total CBM with inspected priority", async (t) => {
   t.after(closePdfRenderer);
   const line = (order_id, code, fields = {}) => ({
     order_id,
@@ -231,11 +231,11 @@ test("brand PDF groups selected POs and prioritizes inspected line CBM over PIS"
   assert.match(text, /0002[\s\S]*UNKNOWN[\s\S]*0001[\s\S]*INSPECTED[\s\S]*PIS[\s\S]*LEGACY/);
   assert.doesNotMatch(text, /UNSELECTED|SHIPPED|Current Status/);
   assert.match(text, /0001\s+3\s+9\.50\s+8\.50\s+04\/12\/2026\s+03\/02\/2027/);
-  assert.match(text, /Item Code\s+Description\s+Quantity\s+Line CBM/);
-  assert.match(text, /Description for UNKNOWN\s+10\s+N\/A/);
-  assert.match(text, /Description for INSPECTED\s+10\s+5\.00/);
-  assert.match(text, /Description for PIS\s+10\s+2\.50/);
-  assert.match(text, /Description for LEGACY\s+10\s+2\.00/);
+  assert.match(text, /Item Code\s+Description\s+Quantity\s+Item CBM\s+Total CBM/);
+  assert.match(text, /Description for UNKNOWN\s+10\s+N\/A\s+N\/A/);
+  assert.match(text, /Description for INSPECTED\s+10\s+0\.50\s+5\.00/);
+  assert.match(text, /Description for PIS\s+10\s+0\.25\s+2\.50/);
+  assert.match(text, /Description for LEGACY\s+10\s+0\.20\s+2\.00/);
 
   const empty = response();
   await exportOrdersByBrandAndStatus({ ...req, body: { order_ids: [] } }, empty);

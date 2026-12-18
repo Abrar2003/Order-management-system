@@ -3510,7 +3510,7 @@ const buildPoBucketDataset = async ({
       description: normalizeLooseString(orderEntry?.item?.description),
       quantity: lineProgress.order_quantity,
       status: lineProgress.status,
-      ...(exportOrderIds ? { cbm: totalLineCbm } : {}),
+      ...(exportOrderIds ? { item_cbm: calculateLineCbm(1), cbm: totalLineCbm } : {}),
     });
     groupedEntry.total_cbm += totalLineCbm;
     const shippedCbm = (

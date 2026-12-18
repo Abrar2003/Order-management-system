@@ -39,16 +39,17 @@ const buildOrdersByBrandReport = (orders, { brand, vendor }) => {
                 <td>${formatDateOnlyDDMMYYYY(order.revised_ETD, "N/A")}</td>
               </tr>
               <tr class="item-headings">
-                <th>Item Code</th><th colspan="4">Description</th>
-                <th class="number">Quantity</th><th class="number">Line CBM</th>
+                <th>Item Code</th><th colspan="3">Description</th>
+                <th class="number">Quantity</th><th class="number">Item CBM</th><th class="number">Total CBM</th>
               </tr>
             </thead>
             <tbody>
               ${order.item_details.map((item) => `
                 <tr>
                   <td>${escapeHtml(item.item_code || "N/A")}</td>
-                  <td colspan="4">${escapeHtml(item.description || "N/A")}</td>
+                  <td colspan="3">${escapeHtml(item.description || "N/A")}</td>
                   <td class="number">${item.quantity}</td>
+                  <td class="number">${item.item_cbm > 0 ? cbmFormat.format(item.item_cbm) : "N/A"}</td>
                   <td class="number">${item.cbm > 0 ? cbmFormat.format(item.cbm) : "N/A"}</td>
                 </tr>
               `).join("")}
