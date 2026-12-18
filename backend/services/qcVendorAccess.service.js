@@ -12,13 +12,16 @@ const QC_READ_ORDER_MATCH = {
   ],
 };
 
+const getLinkedQcInspectionIds = (qc) =>
+  (Array.isArray(qc?.inspection_record) ? qc.inspection_record : [])
+    .map((record) => record?._id || record)
+    .filter(Boolean);
+
 const hasViewableQcOrder = async (qc) => {
   if (!qc?.order) return false;
   if (qc.order.archived !== true) return true;
 
-  const inspectionIds = (qc.inspection_record || [])
-    .map((record) => record?._id || record)
-    .filter(Boolean);
+  const inspectionIds = getLinkedQcInspectionIds(qc);
   return inspectionIds.length > 0 && Boolean(await Inspection.exists({
     _id: { $in: inspectionIds },
     qc: qc._id,
@@ -66,4 +69,4 @@ const canViewQc = async (user, qc) => {
   return vendors.some((vendor) => matchesVendor(qc?.order?.vendor || qc?.order_meta?.vendor, vendor));
 };
 
-module.exports = { getQcVendorAccess, canViewQc, isQcRole, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder };
+module.exports = { getQcVendorAccess, canViewQc, isQcRole, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder, getLinkedQcInspectionIds };

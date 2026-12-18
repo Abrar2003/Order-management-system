@@ -1,7 +1,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const QC = require("../models/qc.model");
+const Inspection = require("../models/inspection.model");
+const { QC_READ_ORDER_MATCH } = require("../services/qcVendorAccess.service");
+const { applyDataAccessMatch } = require("../services/userDataAccess.service");
 
 const {
+  getQCById,
   __test__: { selectPreviousPoImageHistory },
 } = require("../controllers/qc.controller");
 
@@ -196,4 +201,128 @@ test("includes the 60-day cutoff, excludes later records, and returns empty with
     selectHistory([qcRecord("qc-empty", "po-empty", "2026-07-01")], []),
     [],
   );
+});
+
+test("includes archived PO inspection photos only when a linked inspection survives", () => {
+  const history = selectHistory(
+    [
+      qcRecord("qc-active", "po-active", "2026-07-01"),
+      qcRecord("qc-archived", "po-archived", "2026-06-20", {
+        order: { _id: "po-archived", archived: true },
+        inspection_record: ["archived-inspection"],
+      }),
+      qcRecord("qc-stale", "po-stale", "2026-06-30", {
+        order: { _id: "po-stale", archived: true },
+        inspection_record: ["missing-inspection"],
+        qc_images: [{ key: "stale-qc.webp" }],
+      }),
+      qcRecord("qc-wrong-link", "po-wrong-link", "2026-06-29", {
+        order: { _id: "po-wrong-link", archived: true },
+        inspection_record: ["active-inspection"],
+      }),
+    ],
+    [
+      inspectionRecord("active-inspection", "qc-active", "2026-07-01", {
+        qc_images: [{ key: "active.webp" }],
+      }),
+      inspectionRecord("archived-inspection", "qc-archived", "2026-06-20", {
+        rejected_image: { key: "archived.webp" },
+      }),
+      inspectionRecord("unlinked-inspection", "qc-stale", "2026-06-30", {
+        qc_images: [{ key: "unlinked.webp" }],
+      }),
+      inspectionRecord("wrong-link-inspection", "qc-wrong-link", "2026-06-29", {
+        qc_images: [{ key: "wrong-link.webp" }],
+      }),
+    ],
+  );
+
+  assert.deepEqual(history.map((entry) => entry.inspection_record?._id), [
+    "active-inspection", "archived-inspection",
+  ]);
+});
+
+test("includes archived POs with surviving inspections in the two-PO fallback", () => {
+  const history = selectHistory(
+    [
+      qcRecord("qc-archived", "po-archived", "2026-05-01", {
+        order: { _id: "po-archived", archived: true },
+        inspection_record: [{ _id: "linked-inspection" }, "archived-photo-inspection"],
+        qc_images: [{ key: "archived-qc.webp" }],
+      }),
+      qcRecord("qc-stale", "po-stale", "2026-07-01", {
+        order: { _id: "po-stale", archived: true },
+        inspection_record: ["missing-inspection"],
+        qc_images: [{ key: "stale-qc.webp" }],
+      }),
+      qcRecord("qc-active", "po-active", "2026-04-10"),
+      qcRecord("qc-oldest", "po-oldest", "2026-03-10", {
+        qc_images: [{ key: "oldest.webp" }],
+      }),
+    ],
+    [
+      inspectionRecord("linked-inspection", "qc-archived", "2026-04-15"),
+      inspectionRecord("archived-photo-inspection", "qc-archived", "2026-04-01", {
+        hardware_inspection: [{ key: "archived-inspection.webp" }],
+      }),
+      inspectionRecord("active-inspection", "qc-active", "2026-04-10", {
+        qc_images: [{ key: "active.webp" }],
+      }),
+    ],
+  );
+
+  assert.deepEqual(history.map((entry) => entry.inspection_record?._id || entry.qc_record._id), [
+    "qc-archived", "active-inspection", "archived-photo-inspection",
+  ]);
+});
+
+test("previous-images requests load eligible archived PO records and return their archive status", async (t) => {
+  const current = {
+    _id: "current-qc",
+    order: { _id: "current-order", vendor: "Vendor A" },
+    inspector: "inspector-1",
+    item: { item_code: "ITEM-1" },
+    last_inspected_date: "2026-07-21",
+  };
+  const archived = qcRecord("qc-archived", "po-archived", "2026-06-20", {
+    order: { _id: "po-archived", archived: true, vendor: "Vendor A" },
+    inspection_record: ["linked-inspection"],
+  });
+  const inspection = inspectionRecord("linked-inspection", "qc-archived", "2026-06-20", {
+    qc_images: [{ url: "https://example.com/archived.jpg" }],
+  });
+  const user = { role: "QC", _id: current.inspector };
+  t.mock.method(QC, "findById", () => ({
+    populate() { return this; },
+    select() { return this; },
+    then(resolve) { return Promise.resolve({ ...current, toObject: () => current }).then(resolve); },
+  }));
+  t.mock.method(QC, "find", (match) => {
+    assert.deepEqual(match._id, { $ne: current._id });
+    return {
+      select(fields) { assert.match(fields, /inspection_record/); return this; },
+      populate(options) {
+        if (options.path === "order") {
+          assert.deepEqual(options.match, applyDataAccessMatch(QC_READ_ORDER_MATCH, {
+            ...user, qc_vendor_scope: [current.order.vendor],
+          }));
+          assert.match(options.select, /archived/);
+        }
+        return this;
+      },
+      lean: async () => [archived],
+    };
+  });
+  t.mock.method(Inspection, "find", (match) => {
+    assert.deepEqual(match, { qc: { $in: [archived._id] } });
+    return { select() { return this; }, populate() { return this; }, lean: async () => [inspection] };
+  });
+
+  const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await getQCById({ params: { id: current._id }, query: { view: "previous_images" }, user }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.data.length, 1);
+  assert.equal(res.body.data[0].order_id, "po-archived");
+  assert.equal(res.body.data[0].archived, true);
+  assert.equal(res.body.data[0].qc_images[0].url, "https://example.com/archived.jpg");
 });

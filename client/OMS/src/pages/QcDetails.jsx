@@ -1471,6 +1471,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
           historySource === "qc" && historyDate
             ? `Last inspected ${formatDateDDMMYYYY(historyDate)}`
             : "",
+          record?.archived ? "Archived" : "",
           getOptionText(record?.vendor),
           getInspectionRecordInspectorName(record),
         ].filter(Boolean).join(" | ");

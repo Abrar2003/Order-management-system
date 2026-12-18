@@ -1,4 +1,4 @@
-const { canViewQc, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder } = require("../services/qcVendorAccess.service");
+const { canViewQc, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder, getLinkedQcInspectionIds } = require("../services/qcVendorAccess.service");
 const QC = require("../models/qc.model");
 const Test = require("../models/tests.model");
 const Inspection = require("../models/inspection.model");
@@ -1791,12 +1791,12 @@ const getPreviousPoOrderKey = (record = {}) => {
 
   return (
     normalizeText(orderId) ||
-    normalizeKey(
+    normalizeText(
       record?.order_meta?.order_id ||
         record?.order?.order_id ||
         record?.order_id ||
         "",
-    )
+    ).toLowerCase()
   );
 };
 
@@ -1844,15 +1844,23 @@ const selectPreviousPoImageHistory = ({
   if (normalizedReferenceTime <= 0) return [];
 
   const cutoffTime = normalizedReferenceTime - PREVIOUS_PO_IMAGE_LOOKBACK_MS;
+  const inspections = Array.isArray(inspectionRecords) ? inspectionRecords : [];
+  const inspectionById = new Map(inspections.map((record) => [
+    String(record?._id || ""),
+    record,
+  ]));
   const qcById = new Map(
-    (Array.isArray(qcRecords) ? qcRecords : []).map((record) => [
-      String(record?._id || ""),
-      record,
-    ]),
+    (Array.isArray(qcRecords) ? qcRecords : [])
+      .filter((record) => {
+        if (record?.order?.archived !== true) return true;
+        return getLinkedQcInspectionIds(record).some((inspectionId) => {
+          const inspection = inspectionById.get(String(inspectionId));
+          return inspection && String(inspection.qc?._id || inspection.qc) === String(record._id);
+        });
+      })
+      .map((record) => [String(record?._id || ""), record]),
   );
-  const inspectionEntries = (Array.isArray(inspectionRecords)
-    ? inspectionRecords
-    : [])
+  const inspectionEntries = inspections
     .map((record) => {
       const qcRecord = qcById.get(String(record?.qc?._id || record?.qc || ""));
       return {
@@ -1923,6 +1931,9 @@ const findPreviousPoImageHistoryForItem = async ({
   if (!itemCode || referenceTime <= 0) return [];
 
   const currentOrderKey = getPreviousPoOrderKey(qcDoc);
+  const photoHistoryUser = normalizeUserRoleKey(user?.role) === "qc"
+    ? { ...user, qc_vendor_scope: [qcDoc.order?.vendor] }
+    : user;
   const candidateRecords = await QC.find({
     _id: { $ne: qcDoc?._id },
     "item.item_code": {
@@ -1931,12 +1942,12 @@ const findPreviousPoImageHistoryForItem = async ({
     },
   })
     .select(
-      "_id order order_id order_meta item inspector request_date last_inspected_date createdAt qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
+      "_id order order_id order_meta item inspector request_date last_inspected_date createdAt inspection_record qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
     )
     .populate({
       path: "order",
-      match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, user),
-      select: "_id order_id brand vendor",
+      match: applyDataAccessMatch(QC_READ_ORDER_MATCH, photoHistoryUser),
+      select: "_id order_id brand vendor archived",
     })
     .populate("inspector", "name")
     .lean();
@@ -13147,6 +13158,7 @@ const loadPreviousInspectedPoImages = async ({ qcData, user, itemCode }) => {
         order_id:
           normalizeText(record?.order_meta?.order_id) ||
           normalizeText(record?.order?.order_id),
+        archived: record?.order?.archived === true,
         brand:
           normalizeText(record?.order_meta?.brand) ||
           normalizeText(record?.order?.brand),
@@ -13240,11 +13252,8 @@ exports.getQCById = async (req, res) => {
     const itemCode = normalizeText(
       qcData?.item?.item_code || qcData?.order?.item?.item_code || "",
     );
-    const photoHistoryUser = isQcUser
-      ? { ...req.user, qc_vendor_scope: [qc.order.vendor] }
-      : req.user;
     if (view === "previous_images") {
-      const data = await loadPreviousInspectedPoImages({ qcData, user: photoHistoryUser, itemCode });
+      const data = await loadPreviousInspectedPoImages({ qcData, user: req.user, itemCode });
       return res.json({ data });
     }
     let itemMaster = itemCode
@@ -13475,7 +13484,7 @@ exports.getQCById = async (req, res) => {
     });
     const previousInspectedPoImages = view === "details"
       ? []
-      : await loadPreviousInspectedPoImages({ qcData, user: photoHistoryUser, itemCode });
+      : await loadPreviousInspectedPoImages({ qcData, user: req.user, itemCode });
     const rejectedImageWithSignedUrl = qcData?.rejected_image
       ? await buildSignedQcImage(qcData.rejected_image)
       : null;
