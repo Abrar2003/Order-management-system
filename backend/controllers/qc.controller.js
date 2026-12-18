@@ -1,4 +1,4 @@
-const { canViewQc, ownsQc } = require("../services/qcVendorAccess.service");
+const { canViewQc, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder } = require("../services/qcVendorAccess.service");
 const QC = require("../models/qc.model");
 const Test = require("../models/tests.model");
 const Inspection = require("../models/inspection.model");
@@ -7943,8 +7943,12 @@ exports.approveInspectionRecord = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(qcId) || !mongoose.Types.ObjectId.isValid(recordId)) {
       return res.status(400).json({ message: "Invalid QC or inspection record id" });
     }
-    const qc = await QC.findOne(applyDataAccessMatch({ _id: qcId }, req.user));
-    if (!qc) return res.status(404).json({ message: "QC record not found" });
+    const qc = await QC.findOne(applyDataAccessMatch({ _id: qcId }, req.user)).populate({
+      path: "order",
+      match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
+      select: "_id",
+    });
+    if (!qc?.order) return res.status(404).json({ message: "QC record not found" });
     const inspection = await Inspection.findOne({ _id: recordId, qc: qc._id });
     if (!inspection) return res.status(404).json({ message: "Inspection record not found" });
 
@@ -12880,15 +12884,15 @@ exports.downloadQcImageFile = async (req, res) => {
 
     const qc = await QC.findById(qcId)
       .select(
-        "order order_id inspector qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
+        "order order_id inspector inspection_record qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
       )
       .populate({
         path: "order",
-        match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
-        select: "_id vendor brand",
+        match: applyDataAccessMatch(QC_READ_ORDER_MATCH, req.user),
+        select: "_id vendor brand archived",
       });
 
-    if (!qc || !qc.order) {
+    if (!await hasViewableQcOrder(qc)) {
       return res.status(404).json({
         success: false,
         message: "QC record not found",
@@ -12975,15 +12979,15 @@ exports.downloadQcImages = async (req, res) => {
 
     const qc = await QC.findById(qcId)
       .select(
-        "order order_id order_meta item request_date last_inspected_date inspector qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
+        "order order_id order_meta item request_date last_inspected_date inspector inspection_record qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image",
       )
       .populate({
         path: "order",
-        match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
-        select: "_id vendor brand",
+        match: applyDataAccessMatch(QC_READ_ORDER_MATCH, req.user),
+        select: "_id vendor brand archived",
       });
 
-    if (!qc || !qc.order) {
+    if (!await hasViewableQcOrder(qc)) {
       return res.status(404).json({
         success: false,
         message: "QC record not found",
@@ -13194,10 +13198,10 @@ exports.getQCById = async (req, res) => {
     const view = req.query?.view;
     const query = QC.findById(req.params.id).populate({
       path: "order",
-      match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, req.user),
+      match: applyDataAccessMatch(QC_READ_ORDER_MATCH, req.user),
     });
     if (view === "previous_images") {
-      query.select("order order_id inspector item.item_code order_meta request_date last_inspected_date");
+      query.select("order order_id inspector item.item_code order_meta request_date last_inspected_date inspection_record");
     } else {
       query.populate("inspector", "name email role")
         .populate("createdBy", "name email role")
@@ -13216,7 +13220,7 @@ exports.getQCById = async (req, res) => {
     }
     const qc = await query;
 
-    if (!qc || !qc.order) {
+    if (!await hasViewableQcOrder(qc)) {
       return res.status(404).json({ message: "QC record not found" });
     }
 
@@ -13500,22 +13504,25 @@ exports.getQCById = async (req, res) => {
 
     const currentRequest = resolveLatestRequestEntry(qcData.request_history);
     const userId = String(req.user?._id || req.user?.id || "");
-    const readOnly = isQcUser && !ownsQc(req.user, qc);
+    const isArchivedOrder = qc.order.archived === true;
+    const readOnly = isArchivedOrder || (isQcUser && !ownsQc(req.user, qc));
     const availability = isQcUser
       ? getQcUserLatestRequestAvailability(qcData, sortedInspectionRecords, { currentUserId: userId })
       : null;
     const hasRequest = Boolean(currentRequest) || toNonNegativeNumber(qcData.quantities?.quantity_requested, 0) > 0;
     const isManager = isManagerLikeRole(req.user?.role);
-    const hasEditPermission = (isQcUser || isManager) && await userHasPermission(req.user, "qc", "edit");
+    const hasEditPermission = !isArchivedOrder && (isQcUser || isManager) && await userHasPermission(req.user, "qc", "edit");
     const canUpdate = hasEditPermission && !readOnly && hasRequest && (isManager || Boolean(availability?.isAvailable));
     const currentInspectorId = String(currentRequest?.inspector?._id || currentRequest?.inspector || qc.inspector?._id || qc.inspector || "");
     const canRunTests = hasEditPermission && !readOnly && isQcUser && Boolean(userId) && currentInspectorId === userId;
     const editPermissionMessage = "Your role does not have permission to update QC records.";
-    const updateDisabledReason = !hasRequest
-      ? "QC is not requested yet. Align QC request before updating."
-      : (isQcUser || isManager) && !hasEditPermission
-        ? editPermissionMessage
-        : availability?.reason || "Only admin, manager, or aligned QC can update this record.";
+    const updateDisabledReason = isArchivedOrder
+      ? "Archived PO details are read-only."
+      : !hasRequest
+        ? "QC is not requested yet. Align QC request before updating."
+        : (isQcUser || isManager) && !hasEditPermission
+          ? editPermissionMessage
+          : availability?.reason || "Only admin, manager, or aligned QC can update this record.";
     res.json({
       data: {
         ...qcData,
@@ -13541,9 +13548,11 @@ exports.getQCById = async (req, res) => {
           can_update: canUpdate,
           update_disabled_reason: canUpdate ? "" : updateDisabledReason,
           can_run_tests: canRunTests,
-          run_tests_disabled_reason: canRunTests ? "" : isQcUser && !hasEditPermission
-            ? editPermissionMessage
-            : "Only the assigned QC inspector can run tests.",
+          run_tests_disabled_reason: canRunTests ? "" : isArchivedOrder
+            ? "Archived PO details are read-only."
+            : isQcUser && !hasEditPermission
+              ? editPermissionMessage
+              : "Only the assigned QC inspector can run tests.",
         },
         request_history: sortedRequestHistory,
         inspection_record: signedInspectionRecords.map((record) => ({ ...record, ...getInspectionPassedFields(record, qcData) })),

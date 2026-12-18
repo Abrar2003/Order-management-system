@@ -1,8 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const QC = require("../models/qc.model");
+const Inspection = require("../models/inspection.model");
 const Item = require("../models/item.model");
-const { getQcVendorAccess, canViewQc, ownsQc } = require("../services/qcVendorAccess.service");
+const { getQcVendorAccess, canViewQc, ownsQc, hasViewableQcOrder, QC_READ_ORDER_MATCH } = require("../services/qcVendorAccess.service");
 const scopeItems = require("../middlewares/qcItemVendorScope.middleware");
 const { applyItemDataAccess } = require("../helpers/itemQuery");
 const { applyDataAccessMatch } = require("../services/userDataAccess.service");
@@ -169,6 +170,52 @@ test("latest reports for shared items exclude inaccessible and archived orders",
   });
   const reports = await buildLatestInspectionReportLookup(["SHARED"], { ...user, qc_vendor_scope: [alpha] });
   assert.equal(reports.get("shared").qc_id, "allowed");
+});
+
+test("archived QC details require a surviving linked inspection and are read-only", async (t) => {
+  const { getQCById } = require("../controllers/qc.controller");
+  const inspection = { _id: otherId, qc: qcId, inspection_date: "2026-11-06", checked: 4, passed: 4 };
+  const qcData = {
+    _id: qcId,
+    order: { _id: "507f1f77bcf86cd799439031", archived: true, status: "Cancelled", quantity: 4 },
+    inspection_record: [inspection],
+    request_history: [],
+    quantities: { quantity_requested: 4 },
+  };
+  const doc = { ...qcData, toObject: () => ({ ...qcData }) };
+  t.mock.method(QC, "findById", () => ({
+    populate(options) {
+      if (options.path === "order") assert.deepEqual(options.match, QC_READ_ORDER_MATCH);
+      return this;
+    },
+    select() { return this; },
+    then(resolve) { return Promise.resolve(doc).then(resolve); },
+  }));
+  let inspectionExists = false;
+  t.mock.method(Inspection, "exists", async (match) => {
+    assert.deepEqual(match, { _id: { $in: [otherId] }, qc: qcId });
+    return inspectionExists ? { _id: otherId } : null;
+  });
+  const req = { params: { id: qcId }, query: { view: "details" }, user: { role: "admin" }, get: () => "localhost", protocol: "http" };
+  let res = response();
+  await getQCById(req, res);
+  assert.equal(res.statusCode, 404);
+  assert.equal(await hasViewableQcOrder({ ...doc, inspection_record: [] }), false);
+
+  inspectionExists = true;
+  res = response();
+  await getQCById(req, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.data.order.archived, true);
+  assert.equal(res.body.data.inspection_record.length, 1);
+  assert.equal(res.body.data.read_only, true);
+  assert.equal(res.body.data.current_request_actions.can_update, false);
+  assert.equal(res.body.data.current_request_actions.can_run_tests, false);
+
+  res = response();
+  await getQCById({ ...req, query: { view: "previous_images" } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { data: [] });
 });
 
 test("additional QC viewing does not authorize running another inspector's tests", async (t) => {

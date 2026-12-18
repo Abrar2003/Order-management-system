@@ -3,7 +3,7 @@ const path = require("path");
 
 const Test = require("../models/tests.model");
 const QC = require("../models/qc.model");
-const { canViewQc } = require("../services/qcVendorAccess.service");
+const { canViewQc, QC_READ_ORDER_MATCH, hasViewableQcOrder } = require("../services/qcVendorAccess.service");
 const Inspection = require("../models/inspection.model");
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
@@ -62,10 +62,13 @@ const loadQc = async (qcId, user, vendorView = false) => {
   if (!mongoose.Types.ObjectId.isValid(qcId)) return null;
   const qc = await QC.findById(qcId).populate({
     path: "order",
-    match: applyDataAccessMatch(ACTIVE_ORDER_MATCH, user),
-    select: "_id quantity shipment status vendor brand",
+    match: applyDataAccessMatch(vendorView ? QC_READ_ORDER_MATCH : ACTIVE_ORDER_MATCH, user),
+    select: "_id quantity shipment status vendor brand archived",
   });
-  if (!qc?.order || !(vendorView ? await canViewQc(user, qc) : isQcAssignedToUser(qc, user))) return null;
+  if (!qc?.order) return null;
+  if (vendorView) {
+    if (!await hasViewableQcOrder(qc) || !await canViewQc(user, qc)) return null;
+  } else if (!isQcAssignedToUser(qc, user)) return null;
   return qc;
 };
 

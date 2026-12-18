@@ -1,8 +1,29 @@
 const mongoose = require("mongoose");
 const QC = require("../models/qc.model");
+const Inspection = require("../models/inspection.model");
 const { normalizeUserRoleKey } = require("../helpers/userRole");
 const { getVendorId, getVendorName } = require("../helpers/vendorRef");
 const { applyDataAccessMatch, isUserAllowedData } = require("./userDataAccess.service");
+
+const QC_READ_ORDER_MATCH = {
+  $or: [
+    { archived: { $ne: true }, status: { $ne: "Cancelled" } },
+    { archived: true },
+  ],
+};
+
+const hasViewableQcOrder = async (qc) => {
+  if (!qc?.order) return false;
+  if (qc.order.archived !== true) return true;
+
+  const inspectionIds = (qc.inspection_record || [])
+    .map((record) => record?._id || record)
+    .filter(Boolean);
+  return inspectionIds.length > 0 && Boolean(await Inspection.exists({
+    _id: { $in: inspectionIds },
+    qc: qc._id,
+  }));
+};
 
 const isQcRole = (user) => normalizeUserRoleKey(user?.role) === "qc";
 const ownsQc = (user, qc) => Boolean(user?._id || user?.id) &&
@@ -45,4 +66,4 @@ const canViewQc = async (user, qc) => {
   return vendors.some((vendor) => matchesVendor(qc?.order?.vendor || qc?.order_meta?.vendor, vendor));
 };
 
-module.exports = { getQcVendorAccess, canViewQc, isQcRole, ownsQc };
+module.exports = { getQcVendorAccess, canViewQc, isQcRole, ownsQc, QC_READ_ORDER_MATCH, hasViewableQcOrder };

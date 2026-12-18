@@ -644,7 +644,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   const normalizedRole = normalizeUserRole(user?.role);
   const currentUserId = String(user?.id || user?._id || "").trim();
   const isQcUser = normalizedRole === "qc";
-  const isVendorReadOnly = Boolean(qc?.read_only);
+  const isArchivedOrder = qc?.order?.archived === true;
+  const isVendorReadOnly = isArchivedOrder || Boolean(qc?.read_only);
   const isAdmin = isManagerLikeRole(normalizedRole);
   const isStrictAdmin = isStrictAdminRole(normalizedRole);
   const isCurrentUserLabelExempt = isLabelExemptUser(currentUserId);
@@ -733,13 +734,14 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     qcId: id,
     maxFiles: activeQcScopedImageUploadRemainingSlots,
   });
-  const canTransferInspectionRecords = isAdmin;
-  const canDeleteInspectionRecords = isStrictAdmin;
-  const canApproveInspectionRecords = isAdmin;
-  const canFinalizeShipping = hasShipmentPrivilegeRole(normalizedRole);
+  const canEditInspectionRecords = isAdmin && !isArchivedOrder;
+  const canTransferInspectionRecords = canEditInspectionRecords;
+  const canDeleteInspectionRecords = isStrictAdmin && !isArchivedOrder;
+  const canApproveInspectionRecords = canEditInspectionRecords;
+  const canFinalizeShipping = !isArchivedOrder && hasShipmentPrivilegeRole(normalizedRole);
   const derivedOrderStatus = useMemo(
-    () => getDerivedOrderStatus({ order: qc?.order || {}, qc }),
-    [qc],
+    () => isArchivedOrder ? "Archived" : getDerivedOrderStatus({ order: qc?.order || {}, qc }),
+    [isArchivedOrder, qc],
   );
   const hasShippingRecords = getHasShipmentRecords(qc?.order || {});
   const canFinalizeMoreShipping = hasShippableQuantity({
@@ -747,7 +749,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     qc,
   });
   const canShowEditShippingButton =
-    isAdmin && hasShippingRecords;
+    isAdmin && !isArchivedOrder && hasShippingRecords;
+  const canToggleShippingMark = isAdmin && !isArchivedOrder;
   const shippingMarkUpdated = Boolean(qc?.shipping_mark_updated);
 
   const pendingAlignmentInfo = useMemo(
@@ -781,6 +784,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     const requestId = String(latestRequestEntry?._id || "").trim();
     if (
       galleryOnly ||
+      isArchivedOrder ||
       !isQcUser ||
       !latestRequestEntry?.is_first_inspection ||
       !requestId ||
@@ -794,7 +798,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     window.alert(
       "First Time Inspection\nThis item has no passed quantity in any previous PO.",
     );
-  }, [alignedInspectorId, currentUserId, galleryOnly, isQcUser, latestRequestEntry]);
+  }, [alignedInspectorId, currentUserId, galleryOnly, isArchivedOrder, isQcUser, latestRequestEntry]);
   const isLabelExemptAlignedInspectionEditor =
     isCurrentUserLabelExempt &&
     Boolean(currentUserId) &&
@@ -831,7 +835,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       isVendorReadOnly,
     ],
   );
-  const showInspectionActions = !isVendorReadOnly;
+  const showInspectionActions = !isVendorReadOnly || isArchivedOrder;
   const isQcAlignedRecord = !isQcUser || (
     Boolean(currentUserId) &&
     Boolean(alignedInspectorId) &&
@@ -923,7 +927,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     [availableRelatedFileOptions, relatedFileType, subFileType, qc?.item_master],
   );
   const canUploadQcImages = !isVendorReadOnly && (isAdmin || isQcUser || isViewOnly);
-  const canUploadItemMasterFiles = (isAdmin && canUpdateQc) || isViewOnly;
+  const canUploadItemMasterFiles = !isArchivedOrder && ((isAdmin && canUpdateQc) || isViewOnly);
   const isQcImageUploadType = activeRelatedFileConfig?.scope === "qc";
   const activeQcScopedImageUploadTotalLimit =
     activeRelatedFileConfig?.value === "hardware_inspection"
@@ -941,7 +945,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     activeRelatedFileConfig?.scope === "qc"
       ? canUploadQcImages
       : canUploadItemMasterFiles;
-  const canManageQcImages = isAdmin;
+  const canManageQcImages = isAdmin && !isArchivedOrder;
   const canUploadActiveRelatedFile =
     canUploadRelatedFile &&
     (
@@ -1206,7 +1210,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
       claimPercentage > CLAIM_WARNING_THRESHOLD &&
       globalThis.sessionStorage?.getItem(claimAcknowledgementKey) !== "true";
 
-    if (galleryOnly || !qcId || !isAlignedQcUser || itemReminders.length === 0) {
+    if (galleryOnly || isArchivedOrder || !qcId || !isAlignedQcUser || itemReminders.length === 0) {
       setReminderPopupOpen(false);
       return;
     }
@@ -1226,6 +1230,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     claimWarningOpen,
     currentUserId,
     galleryOnly,
+    isArchivedOrder,
     isQcUser,
     itemReminders.length,
     qc?._id,
@@ -1638,9 +1643,10 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     () => (
       activeRelatedFileConfig?.scope === "item_master"
       && isAdmin
+      && !isArchivedOrder
       && hasStoredFile(activeRelatedStoredFile)
     ),
-    [activeRelatedFileConfig, activeRelatedStoredFile, isAdmin],
+    [activeRelatedFileConfig, activeRelatedStoredFile, isAdmin, isArchivedOrder],
   );
   const relatedFileDeleteDisabledReason = useMemo(() => {
     if (activeRelatedFileConfig?.scope === "qc") {
@@ -2038,7 +2044,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   }, [fetchQcDetails, id, resolvingReminderId]);
 
   const handleShippingMarkUpdatedToggle = useCallback(async () => {
-    if (!isAdmin || updatingShippingMark) return;
+    if (!canToggleShippingMark || updatingShippingMark) return;
     const nextShippingMarkUpdated = !shippingMarkUpdated;
     if (!window.confirm(
       `Mark shipping mark as ${nextShippingMarkUpdated ? "updated" : "not updated"}?`,
@@ -2055,7 +2061,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
     } finally {
       setUpdatingShippingMark(false);
     }
-  }, [fetchQcDetails, id, isAdmin, shippingMarkUpdated, updatingShippingMark]);
+  }, [canToggleShippingMark, fetchQcDetails, id, shippingMarkUpdated, updatingShippingMark]);
 
   const handleOpenRelatedFilePicker = useCallback(() => {
     if (
@@ -3354,8 +3360,8 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                     type="button"
                     className={`qc-order-status-tag border-0${shippingMarkUpdated ? " is-updated" : ""}`}
                     onClick={handleShippingMarkUpdatedToggle}
-                    disabled={!isAdmin || updatingShippingMark}
-                    title={isAdmin ? "Toggle shipping mark status" : "Shipping mark status"}
+                    disabled={!canToggleShippingMark || updatingShippingMark}
+                    title={canToggleShippingMark ? "Toggle shipping mark status" : "Shipping mark status"}
                   >
                     <span>Shipping mark</span>
                     <strong>{shippingMarkUpdated ? "Updated" : "Not Updated"}</strong>
@@ -3628,7 +3634,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
               )}
             </section>
 
-            <ItemDiscussions key={`${qc?.item_master?._id}:${id}`} itemId={qc?.item_master?._id} qcId={id} />
+            {!isArchivedOrder && <ItemDiscussions key={`${qc?.item_master?._id}:${id}`} itemId={qc?.item_master?._id} qcId={id} />}
             <QcItemComplaintsSection
               enabled={!isVendorReadOnly && !isViewOnly && (isAdmin || isQcUser)}
               itemCode={qc?.item?.item_code}
@@ -3637,7 +3643,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
             <section>
               <div className="d-flex justify-content-between align-items-center mb-3">
                 <h3 className="h6 mb-0">Request And Inspection Records</h3>
-                {isAdmin && (
+                {canEditInspectionRecords && (
                   <button
                     type="button"
                     className="btn btn-outline-primary btn-sm"
@@ -4248,7 +4254,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
         />
       )}
 
-      {showEditInspectionModal && isAdmin && !isViewOnly && (
+      {showEditInspectionModal && canEditInspectionRecords && !isViewOnly && (
         <EditInspectionRecordsModal
           qc={qc}
           canChangeInspector={isStrictAdmin}
