@@ -61,8 +61,14 @@ test("uses recent QC-model images only when recent inspections have no images", 
       qcRecord("qc-2", "po-2", "2026-06-01", {
         rejected_image: { key: "rejected.webp" },
       }),
+      qcRecord("qc-older", "po-older", "2026-04-01"),
     ],
-    [inspectionRecord("inspection-empty", "qc-1", "2026-06-20")],
+    [
+      inspectionRecord("inspection-empty", "qc-1", "2026-06-20"),
+      inspectionRecord("inspection-older", "qc-older", "2026-04-01", {
+        qc_images: [{ key: "older.webp" }],
+      }),
+    ],
   );
 
   assert.deepEqual(
@@ -72,30 +78,35 @@ test("uses recent QC-model images only when recent inspections have no images", 
   assert.ok(history.every((entry) => entry.history_source === "qc"));
 });
 
-test("falls back to all image-bearing inspections from the latest older PO", () => {
+test("falls back to all image-bearing inspections from the two latest older POs", () => {
   const qcRecords = [
     qcRecord("qc-1", "po-latest", "2026-04-20"),
+    qcRecord("qc-1-extra", "po-latest", "2026-04-10"),
     qcRecord("qc-2", "po-older", "2026-03-20"),
+    qcRecord("qc-3", "po-oldest", "2026-02-20"),
   ];
   const history = selectHistory(qcRecords, [
     inspectionRecord("inspection-1", "qc-1", "2026-04-20", {
       qc_images: [{ key: "latest-1.webp" }],
     }),
-    inspectionRecord("inspection-2", "qc-1", "2026-04-10", {
+    inspectionRecord("inspection-2", "qc-1-extra", "2026-04-10", {
       rejected_image: { key: "latest-2.webp" },
     }),
     inspectionRecord("inspection-3", "qc-2", "2026-03-20", {
       qc_images: [{ key: "older.webp" }],
     }),
+    inspectionRecord("inspection-4", "qc-3", "2026-02-20", {
+      qc_images: [{ key: "oldest.webp" }],
+    }),
   ]);
 
   assert.deepEqual(
     history.map((entry) => entry.inspection_record?._id),
-    ["inspection-1", "inspection-2"],
+    ["inspection-1", "inspection-2", "inspection-3"],
   );
 });
 
-test("falls back to QC-model images from the latest older PO", () => {
+test("falls back to QC-model images from the two latest older POs", () => {
   const history = selectHistory(
     [
       qcRecord("qc-1", "po-latest", "2026-04-20", {
@@ -104,12 +115,60 @@ test("falls back to QC-model images from the latest older PO", () => {
       qcRecord("qc-2", "po-older", "2026-03-20", {
         qc_images: [{ key: "older.webp" }],
       }),
+      qcRecord("qc-3", "po-oldest", "2026-02-20", {
+        qc_images: [{ key: "oldest.webp" }],
+      }),
     ],
     [],
   );
 
-  assert.deepEqual(history.map((entry) => entry.qc_record?._id), ["qc-1"]);
-  assert.equal(history[0]?.history_source, "qc");
+  assert.deepEqual(history.map((entry) => entry.qc_record?._id), ["qc-1", "qc-2"]);
+  assert.ok(history.every((entry) => entry.history_source === "qc"));
+});
+
+test("includes both QC and inspection images for the two latest older POs", () => {
+  const history = selectHistory(
+    [
+      qcRecord("qc-empty", "po-empty", "2026-05-10"),
+      qcRecord("qc-1", "po-latest", "2026-05-01", {
+        qc_images: [{ key: "legacy-qc.webp" }],
+      }),
+      qcRecord("qc-2", "po-older", "2026-04-20", {
+        hardware_inspection: [{ key: "legacy-hardware.webp" }],
+      }),
+      qcRecord("qc-3", "po-oldest", "2026-03-20"),
+      qcRecord("qc-future", "po-future", "2026-07-22", {
+        qc_images: [{ key: "future.webp" }],
+      }),
+    ],
+    [
+      inspectionRecord("inspection-1", "qc-1", "2026-04-10", {
+        goods_not_ready_images: [{ key: "goods-not-ready.webp" }],
+      }),
+      inspectionRecord("inspection-2", "qc-1", "2026-02-20", {
+        rejected_images: [{ key: "older-rejection.webp" }],
+      }),
+      inspectionRecord("inspection-3", "qc-3", "2026-03-20", {
+        rejected_image: { key: "oldest.webp" },
+      }),
+      inspectionRecord("inspection-future", "qc-future", "2026-07-22", {
+        qc_images: [{ key: "future-inspection.webp" }],
+      }),
+    ],
+  );
+
+  assert.deepEqual(
+    history.map((entry) => [
+      entry.history_source,
+      entry.inspection_record?._id || entry.qc_record._id,
+    ]),
+    [
+      ["qc", "qc-1"],
+      ["qc", "qc-2"],
+      ["inspection", "inspection-1"],
+      ["inspection", "inspection-2"],
+    ],
+  );
 });
 
 test("includes the 60-day cutoff, excludes later records, and returns empty without images", () => {
@@ -123,7 +182,12 @@ test("includes the 60-day cutoff, excludes later records, and returns empty with
 
   assert.deepEqual(
     selectHistory(
-      [qcRecord("qc-1", "po-1", "2026-05-01")],
+      [
+        qcRecord("qc-1", "po-1", "2026-05-01"),
+        qcRecord("qc-older", "po-older", "2026-04-01", {
+          qc_images: [{ key: "older.webp" }],
+        }),
+      ],
       [cutoffRecord, laterRecord],
     ).map((entry) => entry.inspection_record?._id),
     ["cutoff"],

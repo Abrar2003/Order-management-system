@@ -1899,29 +1899,14 @@ const selectPreviousPoImageHistory = ({
   );
   if (recentQcEntries.length > 0) return recentQcEntries;
 
-  const latestOlderInspection = inspectionEntries.find(
-    (entry) => entry.history_time < cutoffTime,
+  const olderEntries = [...inspectionEntries, ...qcEntries].sort(
+    sortPreviousPoHistoryLatestFirst,
   );
-  if (latestOlderInspection) {
-    return inspectionEntries.filter(
-      (entry) =>
-        entry.history_time < cutoffTime &&
-        entry.order_key === latestOlderInspection.order_key,
-    );
-  }
+  const latestOrderKeys = [
+    ...new Set(olderEntries.map((entry) => entry.order_key)),
+  ].slice(0, 2);
 
-  const latestOlderQc = qcEntries.find(
-    (entry) => entry.history_time < cutoffTime,
-  );
-  if (latestOlderQc) {
-    return qcEntries.filter(
-      (entry) =>
-        entry.history_time < cutoffTime &&
-        entry.order_key === latestOlderQc.order_key,
-    );
-  }
-
-  return [];
+  return olderEntries.filter((entry) => latestOrderKeys.includes(entry.order_key));
 };
 
 const findPreviousPoImageHistoryForItem = async ({
