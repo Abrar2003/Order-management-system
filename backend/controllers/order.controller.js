@@ -76,7 +76,7 @@ const {
   buildPackedGoodsDataset,
 } = require("../services/packedGoods.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
-const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
+const { getContainerEtaWeek, buildWeeklyContainerReport, buildFilteredContainerReport } = require("../services/weeklyContainerReport");
 const { classifyHsn, getContainerEudrStatuses } = require("../services/containerEudr.service");
 const { getContainerChainLinks } = require("../integrations/eudrV2.chains");
 const { key: eudrContainerKey } = require("../integrations/eudrV2.source");
@@ -4410,18 +4410,29 @@ const getContainerDataset = async ({
   country,
   container,
   checked_status,
+  dateType,
   fromDate,
   toDate,
   user = null,
 } = {}) => {
+  const dateFields = { shipping_date: "shipping_date", etd: "shipping_ETD", eta: "shipping_ETA" };
+  const normalizedDateType = String(dateType || "").trim().toLowerCase();
+  const selectedDateType = Object.hasOwn(dateFields, normalizedDateType)
+    ? normalizedDateType
+    : "shipping_date";
+  const { range: dateRange, error: dateRangeError } = buildDateRangeQuery({
+    fromValue: fromDate,
+    toValue: toDate,
+    label: "Container",
+  });
+  if (dateRangeError) throw new Error(dateRangeError);
+
   const shipmentData = await getShipmentDataset({
     brand,
     vendor,
     includeItemHsn: includeItemDetails,
     includeVendorRefs: true,
     container,
-    fromDate,
-    toDate,
     sortByInput: "stuffing_date",
     sortOrderInput: "desc",
     user,
@@ -4560,6 +4571,15 @@ const getContainerDataset = async ({
       );
     });
 
+  if (dateRange) {
+    rows = rows.filter((row) => {
+      const date = parseDateLike(row[dateFields[selectedDateType]]);
+      return date &&
+        (!dateRange.$gte || date >= dateRange.$gte) &&
+        (!dateRange.$lt || date < dateRange.$lt);
+    });
+  }
+
   const normalizedCheckedStatus = String(checked_status || "")
     .trim()
     .toLowerCase();
@@ -4590,8 +4610,9 @@ const getContainerDataset = async ({
       vendors: shipmentData.filters.vendors,
       countries: normalizeDistinctValues(Array.from(countriesByKey.values())),
       containers: shipmentData.filters.containers,
-      from_date: shipmentData.filters.from_date,
-      to_date: shipmentData.filters.to_date,
+      date_type: selectedDateType,
+      from_date: fromDate ? toISODateString(fromDate) : "",
+      to_date: toDate ? toISODateString(toDate) : "",
     },
   };
 };
@@ -11143,6 +11164,31 @@ exports.exportShipmentsDb = async (req, res) => {
   }
 };
 
+const getContainerFilters = (query) => ({
+  brand: query.brand,
+  vendor: query.vendor,
+  country: query.country,
+  container: query.container ?? query.container_number,
+  checked_status: query.checked_status,
+  dateType: query.date_type,
+  fromDate: query.from_date ?? query.fromDate ?? query.start_date ?? query.startDate,
+  toDate: query.to_date ?? query.toDate ?? query.end_date ?? query.endDate,
+});
+
+const addContainerEudrStatus = async (rows, user) => {
+  const containers = rows.map((row) => row.container);
+  const [statuses, chains] = await Promise.all([
+    getContainerEudrStatuses(containers, user, ACTIVE_ORDER_MATCH),
+    getContainerChainLinks(containers, user),
+  ]);
+  for (const row of rows) {
+    const containerKey = eudrContainerKey(row.container);
+    row.eudr_status = statuses.get(containerKey);
+    row.eudr_chain = chains.links.get(containerKey) || null;
+  }
+  return chains.unavailable;
+};
+
 exports.getContainersDb = async (req, res) => {
   try {
     const shipmentMatch = { "shipment.container": /\S/ };
@@ -11151,39 +11197,15 @@ exports.getContainersDb = async (req, res) => {
       Sample.distinct("brand", applyDataAccessMatch(shipmentMatch, req.user, { vendorFields: ["vendor"] })),
     ]);
     const containerData = await getContainerDataset({
-      brand: req.query.brand,
+      ...getContainerFilters(req.query),
       includeItemDetails: req.query.include_item_details === "true",
-      vendor: req.query.vendor,
-      country: req.query.country,
-      container: req.query.container ?? req.query.container_number,
-      checked_status: req.query.checked_status,
-      fromDate:
-        req.query.from_date ??
-        req.query.fromDate ??
-        req.query.start_date ??
-        req.query.startDate,
-      toDate:
-        req.query.to_date ??
-        req.query.toDate ??
-        req.query.end_date ??
-        req.query.endDate,
       user: req.user,
     });
 
     const includeEudrStatus = req.query.include_eudr_status === "true";
     let chainLookupUnavailable = false;
     if (includeEudrStatus) {
-      const containers = containerData.rows.map((row) => row.container);
-      const [statuses, chains] = await Promise.all([
-        getContainerEudrStatuses(containers, req.user, ACTIVE_ORDER_MATCH),
-        getContainerChainLinks(containers, req.user),
-      ]);
-      chainLookupUnavailable = chains.unavailable;
-      for (const row of containerData.rows) {
-        const containerKey = eudrContainerKey(row.container);
-        row.eudr_status = statuses.get(containerKey);
-        row.eudr_chain = chains.links.get(containerKey) || null;
-      }
+      chainLookupUnavailable = await addContainerEudrStatus(containerData.rows, req.user);
     }
 
     return res.status(200).json({
@@ -11201,6 +11223,81 @@ exports.getContainersDb = async (req, res) => {
       message: "Failed to fetch containers list",
       error: error.message,
     });
+  }
+};
+
+exports.exportContainersDb = async (req, res) => {
+  try {
+    const { rows } = await getContainerDataset({
+      ...getContainerFilters(req.query),
+      user: req.user,
+    });
+    await addContainerEudrStatus(rows, req.user);
+
+    const headers = [
+      "Container", "Brand", "Vendor", "Country", "Shipping Date", "ETD", "ETA",
+      "Checked Status", "EUDR Required", "Item Count", "Total CBM",
+    ];
+    const eudrLabels = {
+      required: "EUDR required",
+      needs_hsn_review: "Needs HSN review",
+      not_required: "Not required",
+    };
+    const dataRows = rows.map((row) => [
+      row.container,
+      row.brand,
+      row.vendor,
+      row.country,
+      formatDateDDMMYYYY(row.shipping_date),
+      formatDateDDMMYYYY(row.shipping_ETD),
+      formatDateDDMMYYYY(row.shipping_ETA),
+      row.checked_status,
+      row.eudr_chain ? "EUDR chain started" : eudrLabels[row.eudr_status] || "",
+      row.item_count,
+      row.total_cbm,
+    ]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
+    worksheet["!cols"] = headers.map((header, index) => ({
+      wch: Math.min(50, dataRows.reduce(
+        (width, row) => Math.max(width, String(row[index] ?? "").length),
+        header.length,
+      ) + 2),
+    }));
+    worksheet["!autofilter"] = { ref: worksheet["!ref"] };
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Containers");
+
+    const fileName = `containers-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    return res.status(200).send(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
+  } catch (error) {
+    console.error("Export Containers DB Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to export containers" });
+  }
+};
+
+exports.exportFilteredContainerReport = async (req, res) => {
+  try {
+    const selectedFilters = getContainerFilters(req.query);
+    const { rows, filters } = await getContainerDataset({
+      ...selectedFilters,
+      user: req.user,
+    });
+    const pdf = await renderPdf(buildFilteredContainerReport(rows, {
+      dateType: filters.date_type,
+      fromDate: filters.from_date,
+      toDate: filters.to_date,
+      brand: normalizeFilterValue(selectedFilters.brand),
+      vendor: normalizeFilterValue(selectedFilters.vendor),
+      country: normalizeFilterValue(selectedFilters.country),
+      container: normalizeFilterValue(selectedFilters.container),
+      checkedStatus: normalizeFilterValue(selectedFilters.checked_status),
+    }));
+    return res.attachment(`container-filtered-report-${toISODateString(new Date())}.pdf`).send(pdf);
+  } catch (error) {
+    console.error("Export Filtered Container Report Error:", error);
+    return res.status(500).json({ message: "Failed to export the filtered container report" });
   }
 };
 

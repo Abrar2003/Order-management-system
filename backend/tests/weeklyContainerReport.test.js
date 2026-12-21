@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { getContainerEtaWeek, buildWeeklyContainerReport } = require("../services/weeklyContainerReport");
+const { getContainerEtaWeek, buildWeeklyContainerReport, buildFilteredContainerReport } = require("../services/weeklyContainerReport");
 
 test("weekly container reports use the same Monday to Sunday range for every day in the week", () => {
   const expected = { start: "2026-12-28", end: "2027-01-03" };
@@ -13,9 +13,9 @@ test("weekly container reports use the same Monday to Sunday range for every day
 test("container PDFs include both ETA boundaries and omit missing or out-of-week ETAs", () => {
   const week = getContainerEtaWeek("2027-01-01");
   const rows = [
-    { container: "OUT-BEFORE", shipping_ETA: "2026-12-27", shipping_date: "2026-12-28" },
+    { container: "OUT-BEFORE", shipping_ETA: "2026-12-27", shipping_date: "2026-12-28", total_cbm: 99 },
     { container: "IN-MONDAY", shipping_ETA: "2026-12-28", shipping_date: "2026-11-18", vendor: "Wood & <Co>", country: "Trinidad & Tobago", total_cbm: 68.36 },
-    { container: "IN-SUNDAY", shipping_ETA: "2027-01-03" },
+    { container: "IN-SUNDAY", shipping_ETA: "2027-01-03", total_cbm: 20.124 },
     { container: "OUT-AFTER", shipping_ETA: "2027-01-04" },
     { container: "OUT-MISSING", shipping_ETA: null },
   ];
@@ -27,7 +27,32 @@ test("container PDFs include both ETA boundaries and omit missing or out-of-week
   assert.match(html, /IN-MONDAY[\s\S]*Wood &amp; &lt;Co&gt;<\/td><td>Trinidad &amp; Tobago<\/td>[\s\S]*18 Nov 2026[\s\S]*68\.36/);
   assert.match(html, /IN-SUNDAY<\/td><td><\/td><td><\/td><td>-<\/td>/);
   assert.doesNotMatch(html, /OUT-/);
-  assert.match(buildWeeklyContainerReport([], week).html, /colspan="8">No containers have an ETA in this week/);
+  assert.match(html, /<tr class="register-totals">[\s\S]*Total containers: 2[\s\S]*Total CBM \(m³\): 88\.48/);
+  const emptyHtml = buildWeeklyContainerReport([], week).html;
+  assert.match(emptyHtml, /colspan="8">No containers have an ETA in this week/);
+  assert.match(emptyHtml, /Total containers: 0[\s\S]*Total CBM \(m³\): 0\.00/);
+});
+
+test("filtered reports share the weekly register and retain all selected filter labels", () => {
+  const rows = [{ container: "A-1", brand: "Brand & Co", vendor: "Vendor <A>", shipping_date: "2026-12-20", total_cbm: 123.45 }];
+  const report = buildFilteredContainerReport(rows, {
+    dateType: "shipping_date",
+    fromDate: "2026-12-20",
+    brand: "Brand & Co",
+    vendor: "Vendor <A>",
+    country: "India",
+    container: "A-1",
+    checkedStatus: "checked",
+  });
+  assert.match(report.html, /Shipping Date \/ From 20 Dec 2026/);
+  assert.match(report.html, /Brand: Brand &amp; Co/);
+  assert.match(report.html, /Vendor: Vendor &lt;A&gt;/);
+  assert.match(report.html, /Country: India/);
+  assert.match(report.html, /Container: A-1/);
+  assert.match(report.html, /Checked status: checked/);
+  assert.match(report.html, /A-1<\/td>/);
+  assert.match(report.html, /Total containers: 1[\s\S]*Total CBM \(m³\): 123\.45/);
+  assert.match(buildFilteredContainerReport(rows, { dateType: "eta" }).html, /ETA \/ All dates/);
 });
 
 test("container country filtering and weekly exports keep mixed-country containers whole", async (t) => {

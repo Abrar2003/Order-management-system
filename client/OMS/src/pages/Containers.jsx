@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
@@ -25,6 +25,15 @@ const normalizeFilterParam = (value, fallback = "all") => {
 };
 
 const normalizeDateParam = (value) => toISODateString(value) || "";
+
+const DATE_TYPES = [
+  { value: "shipping_date", label: "Shipping Date" },
+  { value: "etd", label: "ETD" },
+  { value: "eta", label: "ETA" },
+];
+
+const normalizeDateType = (value) =>
+  DATE_TYPES.find((type) => type.value === String(value || "").trim().toLowerCase())?.value || "shipping_date";
 
 const CHECKED_STATUS_SORT_ORDER = {
   Checked: 0,
@@ -122,6 +131,10 @@ const Containers = () => {
   const [draftCheckedStatusFilter, setDraftCheckedStatusFilter] = useState(() =>
     normalizeFilterParam(searchParams.get("checked_status"), "all"),
   );
+  const [dateTypeFilter, setDateTypeFilter] = useState(() =>
+    normalizeDateType(searchParams.get("date_type")),
+  );
+  const [draftDateTypeFilter, setDraftDateTypeFilter] = useState(dateTypeFilter);
   const [fromDateFilter, setFromDateFilter] = useState(() =>
     normalizeDateParam(searchParams.get("from_date") || searchParams.get("fromDate")),
   );
@@ -159,6 +172,46 @@ const Containers = () => {
   const [reportDate, setReportDate] = useState(getTodayISODate);
   const [reportBrands, setReportBrands] = useState([]);
   const [exportingReport, setExportingReport] = useState(false);
+  const [exportingContainers, setExportingContainers] = useState("");
+  const latestRequest = useRef(0);
+
+  const appliedFilters = useMemo(() => ({
+    container: containerSearch,
+    vendor: vendorFilter,
+    brand: brandFilter,
+    country: countryFilter,
+    checked_status: checkedStatusFilter,
+    date_type: dateTypeFilter,
+    from_date: fromDateFilter,
+    to_date: toDateFilter,
+  }), [brandFilter, checkedStatusFilter, containerSearch, countryFilter, dateTypeFilter, fromDateFilter, toDateFilter, vendorFilter]);
+
+  const exportContainers = async (format) => {
+    setExportingContainers(format);
+    setError("");
+    try {
+      const response = await api.get(format === "pdf" ? "/orders/containers/export/pdf" : "/orders/containers/export", {
+        params: appliedFilters,
+        responseType: "blob",
+      });
+      if (format === "pdf") {
+        downloadPdfResponse(response, `container-filtered-report-${getTodayISODate()}.pdf`);
+        return;
+      }
+      const url = window.URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `containers-${getTodayISODate()}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setError("Failed to export the filtered containers. Please try again.");
+    } finally {
+      setExportingContainers("");
+    }
+  };
 
   const exportWeeklyReport = async (event) => {
     event.preventDefault();
@@ -180,6 +233,7 @@ const Containers = () => {
   };
 
   const fetchContainers = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     try {
       setLoading(true);
       setError("");
@@ -187,18 +241,13 @@ const Containers = () => {
 
       const response = await api.get("/orders/containers", {
         params: {
-          container: containerSearch,
-          vendor: vendorFilter,
-          brand: brandFilter,
-          country: countryFilter,
-          checked_status: checkedStatusFilter,
-          from_date: fromDateFilter,
-          to_date: toDateFilter,
+          ...appliedFilters,
           include_item_details: true,
           include_eudr_status: true,
         },
       });
 
+      if (requestId !== latestRequest.current) return;
       setRows(Array.isArray(response?.data?.data) ? response.data.data : []);
       setChainLookupUnavailable(response?.data?.eudr_chain_lookup_unavailable === true);
       setSummary(response?.data?.summary || { total: 0 });
@@ -220,6 +269,7 @@ const Containers = () => {
           : [],
       });
     } catch (err) {
+      if (requestId !== latestRequest.current) return;
       setError(err?.response?.data?.message || "Failed to load containers.");
       setRows([]);
       setSummary({ total: 0 });
@@ -231,9 +281,9 @@ const Containers = () => {
         containers: [],
       });
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
-  }, [brandFilter, checkedStatusFilter, containerSearch, countryFilter, fromDateFilter, toDateFilter, vendorFilter]);
+  }, [appliedFilters]);
 
   useEffect(() => {
     fetchContainers();
@@ -246,6 +296,7 @@ const Containers = () => {
     const nextBrandFilter = normalizeFilterParam(searchParams.get("brand"), "all");
     const nextCountryFilter = normalizeFilterParam(searchParams.get("country"));
     const nextCheckedStatusFilter = normalizeFilterParam(searchParams.get("checked_status"), "all");
+    const nextDateTypeFilter = normalizeDateType(searchParams.get("date_type"));
     const nextFromDateFilter = normalizeDateParam(
       searchParams.get("from_date") || searchParams.get("fromDate"),
     );
@@ -279,6 +330,8 @@ const Containers = () => {
     setDraftCheckedStatusFilter((prev) =>
       prev === nextCheckedStatusFilter ? prev : nextCheckedStatusFilter,
     );
+    setDateTypeFilter(nextDateTypeFilter);
+    setDraftDateTypeFilter(nextDateTypeFilter);
     setFromDateFilter((prev) =>
       prev === nextFromDateFilter ? prev : nextFromDateFilter,
     );
@@ -306,6 +359,7 @@ const Containers = () => {
     if (brandFilter && brandFilter !== "all") next.set("brand", brandFilter);
     if (countryFilter !== "all") next.set("country", countryFilter);
     if (checkedStatusFilter && checkedStatusFilter !== "all") next.set("checked_status", checkedStatusFilter);
+    if (dateTypeFilter !== "shipping_date") next.set("date_type", dateTypeFilter);
     if (fromDateFilter) next.set("from_date", fromDateFilter);
     if (toDateFilter) next.set("to_date", toDateFilter);
 
@@ -317,6 +371,7 @@ const Containers = () => {
     checkedStatusFilter,
     containerSearch,
     countryFilter,
+    dateTypeFilter,
     fromDateFilter,
     searchParams,
     setSearchParams,
@@ -402,6 +457,7 @@ const Containers = () => {
     setBrandFilter(normalizeFilterParam(draftBrandFilter, "all"));
     setCountryFilter(normalizeFilterParam(draftCountryFilter));
     setCheckedStatusFilter(normalizeFilterParam(draftCheckedStatusFilter, "all"));
+    setDateTypeFilter(draftDateTypeFilter);
     setFromDateFilter(normalizeDateParam(draftFromDateFilter));
     setToDateFilter(normalizeDateParam(draftToDateFilter));
   };
@@ -412,6 +468,7 @@ const Containers = () => {
     setDraftBrandFilter("all");
     setDraftCountryFilter("all");
     setDraftCheckedStatusFilter("all");
+    setDraftDateTypeFilter("shipping_date");
     setDraftFromDateFilter("");
     setDraftToDateFilter("");
     setContainerSearch("");
@@ -419,6 +476,7 @@ const Containers = () => {
     setBrandFilter("all");
     setCountryFilter("all");
     setCheckedStatusFilter("all");
+    setDateTypeFilter("shipping_date");
     setFromDateFilter("");
     setToDateFilter("");
   };
@@ -458,7 +516,7 @@ const Containers = () => {
     <>
       <Navbar />
 
-      <div className="page-shell py-3">
+      <div className="page-shell py-3 containers-page-shell">
         <div className="d-flex justify-content-between align-items-center mb-3">
           <button
             type="button"
@@ -480,119 +538,169 @@ const Containers = () => {
 
         <div className="card om-card mb-3">
           <div className="card-body">
-            <form className="row g-2 align-items-end" onSubmit={handleApplyFilters}>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">Search by Container</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  value={draftContainerSearch}
-                  list="containers-page-container-options"
-                  onChange={(event) => setDraftContainerSearch(event.target.value)}
-                  placeholder="Enter container number"
-                />
-                <datalist id="containers-page-container-options">
-                  {filterOptions.containers.map((containerValue) => (
-                    <option key={containerValue} value={containerValue} />
-                  ))}
-                </datalist>
+            <form className="containers-filters" onSubmit={handleApplyFilters}>
+              <div className="containers-filter-fields">
+                <div>
+                  <label className="form-label" htmlFor="containers-page-search">Container</label>
+                  <input
+                    id="containers-page-search"
+                    type="text"
+                    className="form-control"
+                    value={draftContainerSearch}
+                    list="containers-page-container-options"
+                    onChange={(event) => setDraftContainerSearch(event.target.value)}
+                    placeholder="Enter container number"
+                  />
+                  <datalist id="containers-page-container-options">
+                    {filterOptions.containers.map((containerValue) => (
+                      <option key={containerValue} value={containerValue} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-vendor">Vendor</label>
+                  <select
+                    id="containers-page-vendor"
+                    className="form-select"
+                    value={draftVendorFilter}
+                    onChange={(event) => setDraftVendorFilter(event.target.value)}
+                  >
+                    <option value="all">All Vendors</option>
+                    {filterOptions.vendors.map((vendor) => (
+                      <option key={vendor} value={vendor}>
+                        {vendor}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-brand">Brand</label>
+                  <select
+                    id="containers-page-brand"
+                    className="form-select"
+                    value={draftBrandFilter}
+                    onChange={(event) => setDraftBrandFilter(event.target.value)}
+                  >
+                    <option value="all">All Brands</option>
+                    {filterOptions.brands.map((brand) => (
+                      <option key={brand} value={brand}>
+                        {brand}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-country">Country</label>
+                  <select
+                    id="containers-page-country"
+                    className="form-select"
+                    value={draftCountryFilter}
+                    onChange={(event) => setDraftCountryFilter(event.target.value)}
+                  >
+                    <option value="all">All Countries</option>
+                    {draftCountryFilter !== "all" && !filterOptions.countries.includes(draftCountryFilter) && (
+                      <option value={draftCountryFilter}>{draftCountryFilter}</option>
+                    )}
+                    {filterOptions.countries.map((country) => (
+                      <option key={country} value={country}>{country}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-checked-status">Checked Status</label>
+                  <select
+                    id="containers-page-checked-status"
+                    className="form-select"
+                    value={draftCheckedStatusFilter}
+                    onChange={(event) => setDraftCheckedStatusFilter(event.target.value)}
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="checked">Checked</option>
+                    <option value="partially checked">Partially Checked</option>
+                    <option value="checking pending">Checking Pending</option>
+                  </select>
+                </div>
               </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">Filter by Vendor</label>
-                <select
-                  className="form-select"
-                  value={draftVendorFilter}
-                  onChange={(event) => setDraftVendorFilter(event.target.value)}
-                >
-                  <option value="all">All Vendors</option>
-                  {filterOptions.vendors.map((vendor) => (
-                    <option key={vendor} value={vendor}>
-                      {vendor}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">Filter by Brand</label>
-                <select
-                  className="form-select"
-                  value={draftBrandFilter}
-                  onChange={(event) => setDraftBrandFilter(event.target.value)}
-                >
-                  <option value="all">All Brands</option>
-                  {filterOptions.brands.map((brand) => (
-                    <option key={brand} value={brand}>
-                      {brand}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label" htmlFor="containers-page-country">Filter by Country</label>
-                <select
-                  id="containers-page-country"
-                  className="form-select"
-                  value={draftCountryFilter}
-                  onChange={(event) => setDraftCountryFilter(event.target.value)}
-                >
-                  <option value="all">All Countries</option>
-                  {draftCountryFilter !== "all" && !filterOptions.countries.includes(draftCountryFilter) && (
-                    <option value={draftCountryFilter}>{draftCountryFilter}</option>
-                  )}
-                  {filterOptions.countries.map((country) => (
-                    <option key={country} value={country}>{country}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">Checked Status</label>
-                <select
-                  className="form-select"
-                  value={draftCheckedStatusFilter}
-                  onChange={(event) => setDraftCheckedStatusFilter(event.target.value)}
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="checked">Checked</option>
-                  <option value="partially checked">Partially Checked</option>
-                  <option value="checking pending">Checking Pending</option>
-                </select>
-              </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">From Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={draftFromDateFilter}
-                  onChange={(event) =>
-                    setDraftFromDateFilter(normalizeDateParam(event.target.value))
-                  }
-                />
-              </div>
-              <div className="col-sm-6 col-md-4 col-xl">
-                <label className="form-label">To Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={draftToDateFilter}
-                  onChange={(event) =>
-                    setDraftToDateFilter(normalizeDateParam(event.target.value))
-                  }
-                />
-              </div>
-              <div className="col-12 d-flex gap-2">
-                <button type="submit" className="btn btn-primary px-4">
-                  Apply
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary px-4"
-                  onClick={handleClearFilters}
-                >
-                  Clear
-                </button>
+              <div className="containers-date-toolbar">
+                <fieldset className="containers-date-field">
+                  <legend className="form-label">Filter dates by</legend>
+                  <div className="containers-date-switch">
+                    {DATE_TYPES.map(({ value, label }) => (
+                      <Fragment key={value}>
+                        <input
+                          type="radio"
+                          name="container-date-type"
+                          className="btn-check"
+                          id={`containers-date-type-${value}`}
+                          value={value}
+                          checked={draftDateTypeFilter === value}
+                          onChange={() => setDraftDateTypeFilter(value)}
+                        />
+                        <label className="btn btn-outline-primary" htmlFor={`containers-date-type-${value}`}>{label}</label>
+                      </Fragment>
+                    ))}
+                  </div>
+                </fieldset>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-from-date">From Date</label>
+                  <input
+                    id="containers-page-from-date"
+                    type="date"
+                    className="form-control"
+                    max={draftToDateFilter || undefined}
+                    value={draftFromDateFilter}
+                    onChange={(event) =>
+                      setDraftFromDateFilter(normalizeDateParam(event.target.value))
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="containers-page-to-date">To Date</label>
+                  <input
+                    id="containers-page-to-date"
+                    type="date"
+                    className="form-control"
+                    min={draftFromDateFilter || undefined}
+                    value={draftToDateFilter}
+                    onChange={(event) =>
+                      setDraftToDateFilter(normalizeDateParam(event.target.value))
+                    }
+                  />
+                </div>
+                <div className="containers-filter-actions">
+                  <button type="submit" className="btn btn-primary">
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={handleClearFilters}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline-primary containers-export-button"
+                    onClick={() => exportContainers("xlsx")}
+                    title="Export the applied filters to Excel"
+                    disabled={loading || Boolean(exportingContainers)}
+                  >
+                    {exportingContainers === "xlsx" ? "Exporting…" : "Export XLSX"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline-primary containers-export-button"
+                    onClick={() => exportContainers("pdf")}
+                    title="Export the applied filters as a PDF report"
+                    disabled={loading || Boolean(exportingContainers)}
+                  >
+                    {exportingContainers === "pdf" ? "Exporting…" : "Export PDF"}
+                  </button>
+                </div>
               </div>
             </form>
-            <form className="d-flex flex-wrap align-items-end justify-content-end gap-2 mt-3 pt-3 border-top" onSubmit={exportWeeklyReport}>
+            <form className="containers-weekly-report mt-3 pt-3 border-top" onSubmit={exportWeeklyReport}>
+              <h3 className="h6 mb-0">Weekly ETA report</h3>
               <div className="dropdown">
                 <label className="form-label" htmlFor="container-report-brands">Brand</label>
                 <button
@@ -648,7 +756,7 @@ const Containers = () => {
                 />
               </div>
               <button type="submit" className="btn btn-primary" disabled={exportingReport}>
-                {exportingReport ? "Exporting…" : "Export Weekly Report"}
+                {exportingReport ? "Exporting…" : "Export Weekly PDF"}
               </button>
             </form>
           </div>
@@ -657,6 +765,7 @@ const Containers = () => {
         <div className="card om-card mb-3">
           <div className="card-body d-flex flex-wrap gap-2">
             <span className="om-summary-chip">Total Containers: {summary?.total ?? 0}</span>
+            <span className="om-summary-chip">Date type: {DATE_TYPES.find((type) => type.value === dateTypeFilter)?.label}</span>
             <span className="om-summary-chip">
               From: {fromDateFilter ? formatDateDDMMYYYY(fromDateFilter, fromDateFilter) : "all"}
             </span>

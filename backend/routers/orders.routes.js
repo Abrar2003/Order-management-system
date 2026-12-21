@@ -47,6 +47,8 @@ const {
   getShippingPending,
   exportShippingPending,
   getContainersDb,
+  exportContainersDb,
+  exportFilteredContainerReport,
   exportWeeklyContainerReport,
   updateContainer,
   getShipmentsDb,
@@ -296,6 +298,26 @@ router.get(
     return next();
   },
   getContainersDb,
+);
+
+router.get(
+  "/containers/export",
+  authenticate,
+  requirePermission("containers", "view"),
+  securityLog("export_excel", "containers", {
+    metadata: (req) => ({ filters: req.query || {} }),
+  }),
+  exportContainersDb,
+);
+
+router.get(
+  "/containers/export/pdf",
+  authenticate,
+  requirePermission("containers", "view"),
+  securityLog("export_pdf", "containers", {
+    metadata: (req) => ({ filters: req.query || {} }),
+  }),
+  exportFilteredContainerReport,
 );
 
 router.get(

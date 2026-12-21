@@ -27,32 +27,38 @@ const formatDay = (value) => {
   return day ? dayFormat.format(day) : "-";
 };
 
-const buildWeeklyContainerReport = (rows, { start, end, brands = [] }, now = new Date()) => {
-  const matchingRows = rows.filter(({ shipping_ETA }) => shipping_ETA >= start && shipping_ETA <= end);
+const buildContainerRegister = (rows, { range, filters = "", emptyMessage, filtered = false }, now) => {
   const generatedDate = reportDateFormat.format(parseDateOnly(toDateOnlyIso(now)));
+  const totalCbm = rows.reduce((sum, row) => sum + Number(row.total_cbm ?? 0), 0);
 
   return {
     format: "A4",
     landscape: false,
     margin: { top: "8.47mm", right: "0mm", bottom: "16.23mm", left: "0mm" },
     html: `
-      <article class="container-register">
+      <article class="container-register${filtered ? " container-register-filtered" : ""}">
         <header>
           <div class="register-brand"><span>${generatedDate}</span></div>
           <h1>Container shipment report</h1>
-          <div class="register-range">${formatDay(start)} - ${formatDay(end)}&nbsp; / &nbsp;${brands.length ? escapeHtml(brands.join(", ")) : "All containers"}</div>
+          <div class="register-range">${escapeHtml(range)}</div>
+          ${filters ? `<div class="register-filters">${escapeHtml(filters)}</div>` : ""}
         </header>
         <section>
           <h2>Shipment register</h2>
           <table>
             <colgroup><col style="width:80pt"><col style="width:50pt"><col style="width:93pt"><col style="width:68pt"><col style="width:68pt"><col style="width:61pt"><col style="width:61pt"><col></colgroup>
             <thead><tr><th>Container</th><th>Brand</th><th>Vendor</th><th>Country</th><th>Shipping date</th><th>ETD</th><th>ETA</th><th>CBM (m³)</th></tr></thead>
-            <tbody>${matchingRows.length ? matchingRows.map((row) => `
+            <tbody>${rows.length ? rows.map((row) => `
               <tr>
                 <td>${escapeHtml(row.container)}</td><td>${escapeHtml(row.brand)}</td><td>${escapeHtml(row.vendor)}</td><td>${escapeHtml(row.country || "-")}</td>
                 <td>${formatDay(row.shipping_date)}</td><td>${formatDay(row.shipping_ETD)}</td><td>${formatDay(row.shipping_ETA)}</td>
                 <td>${Number(row.total_cbm ?? 0).toFixed(2)}</td>
-              </tr>`).join("") : '<tr><td colspan="8">No containers have an ETA in this week.</td></tr>'}</tbody>
+              </tr>`).join("") : `<tr><td colspan="8">${escapeHtml(emptyMessage)}</td></tr>`}
+              <tr class="register-totals">
+                <td colspan="4">Total containers: ${rows.length}</td>
+                <td colspan="4">Total CBM (m³): ${totalCbm.toFixed(2)}</td>
+              </tr>
+            </tbody>
           </table>
         </section>
       </article>`,
@@ -80,6 +86,8 @@ const buildWeeklyContainerReport = (rows, { start, end, brands = [] }, now = new
       }
       .pdf-report .container-register h1 { font-size: 25pt; margin: 7pt 0 6pt; }
       .register-range { color: #68665e; font-size: 9pt; }
+      .container-register-filtered header { height: auto; min-height: 111pt; padding-bottom: 14pt; }
+      .register-filters { color: #68665e; font-size: 9pt; margin-top: 4pt; overflow-wrap: anywhere; }
       .container-register section { padding: 15pt 32pt 0; }
       .pdf-report .container-register h2 { font-size: 15pt; margin: 0 0 10pt; break-after: avoid; }
       .pdf-report .container-register th, .pdf-report .container-register td {
@@ -94,8 +102,45 @@ const buildWeeklyContainerReport = (rows, { start, end, brands = [] }, now = new
       }
       .pdf-report .container-register td:first-child { font-weight: bold; }
       .pdf-report .container-register th:last-child, .pdf-report .container-register td:last-child:not([colspan]) { text-align: right; }
+      .container-register .register-totals { break-before: avoid; }
+      .pdf-report .container-register .register-totals td {
+        height: 34pt; padding: 10pt 4.5pt; background: #f0ece5;
+        border-top: 0.5pt solid #dcddd7; font-weight: bold;
+      }
+      .pdf-report .container-register .register-totals td:last-child { text-align: right; }
     `,
   };
 };
 
-module.exports = { getContainerEtaWeek, buildWeeklyContainerReport };
+const buildWeeklyContainerReport = (rows, { start, end, brands = [] }, now = new Date()) => {
+  const matchingRows = rows.filter(({ shipping_ETA }) => shipping_ETA >= start && shipping_ETA <= end);
+  return buildContainerRegister(matchingRows, {
+    range: `${formatDay(start)} - ${formatDay(end)}\u00a0 / \u00a0${brands.length ? brands.join(", ") : "All containers"}`,
+    emptyMessage: "No containers have an ETA in this week.",
+  }, now);
+};
+
+const buildFilteredContainerReport = (rows, { dateType, fromDate, toDate, brand, vendor, country, container, checkedStatus }, now = new Date()) => {
+  const dateLabel = { shipping_date: "Shipping Date", etd: "ETD", eta: "ETA" }[dateType] || "Shipping Date";
+  let dateRange = "All dates";
+  if (fromDate && toDate) dateRange = `${formatDay(fromDate)} - ${formatDay(toDate)}`;
+  else if (fromDate) dateRange = `From ${formatDay(fromDate)}`;
+  else if (toDate) dateRange = `Through ${formatDay(toDate)}`;
+
+  const filters = [
+    ["Brand", brand],
+    ["Vendor", vendor],
+    ["Country", country],
+    ["Container", container],
+    ["Checked status", checkedStatus],
+  ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`);
+
+  return buildContainerRegister(rows, {
+    range: `${dateLabel} / ${dateRange}`,
+    filters: filters.join("  /  ") || "All containers",
+    emptyMessage: "No containers match the selected filters.",
+    filtered: true,
+  }, now);
+};
+
+module.exports = { getContainerEtaWeek, buildWeeklyContainerReport, buildFilteredContainerReport };
