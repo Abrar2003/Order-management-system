@@ -9,6 +9,7 @@ import { getItemPoTarget } from "../utils/itemNavigation";
 import { confirmFileDeletion } from "../utils/fileDeletePassword";
 import Navbar from "../components/Navbar";
 import FilePreviewModal from "../components/FilePreviewModal";
+import DropTestStatusTag from "../components/DropTestStatusTag";
 import ItemDiscussions from "../components/ItemDiscussions";
 import QcItemComplaintsSection from "../components/complaints/QcItemComplaintsSection";
 import SortHeaderButton from "../components/SortHeaderButton";
@@ -1159,6 +1160,7 @@ const ItemDetails = () => {
                   <div className="qc-order-heading mb-4">
                     <h3 className="h3 mb-0">Item Details</h3>
                     <div className="qc-order-status-tags">
+                      <DropTestStatusTag requirement={details?.drop_test} />
                       <div className={`qc-order-status-tag${shippingMarkStatus === "Approved" ? " is-updated" : ""}`} role="status" aria-label="Shipping mark status">
                         <span>Shipping mark</span><strong>{updatingShippingMark ? "Saving…" : shippingMarkStatus}</strong>
                       </div>

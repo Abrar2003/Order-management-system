@@ -7,6 +7,8 @@ import { confirmFileDeletion } from "../utils/fileDeletePassword";
 import Navbar from "../components/Navbar";
 import UpdateQcModal from "../components/UpdateQcModal";
 import DropTestModal from "../components/DropTestModal";
+import DropTestStatusTag from "../components/DropTestStatusTag";
+import { getDropTestWaiverText } from "../utils/dropTest";
 import ShippingModal from "../components/ShippingModal";
 import EditOrderModal from "../components/EditOrderModal";
 import EditInspectionRecordsModal from "../components/EditInspectionRecordsModal";
@@ -601,13 +603,7 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
   const [qcTests, setQcTests] = useState(null);
   const [loadingTests, setLoadingTests] = useState(false);
   const testRequirement = qcTests?.requirement;
-  const dropTestResult = testRequirement?.result;
-  const dropTestStatus = loadingTests ? "Loading…" : !testRequirement ? "Unavailable" :
-    dropTestResult === "pass" ? "Pass" : dropTestResult === "fail" ? "Fail" :
-      testRequirement.missing_test_ids?.length ? "Pending" : "Not Required";
-  const dropTestWaiverText = testRequirement?.waiver
-    ? `Item passed on ${formatDateDDMMYYYY(testRequirement.waiver.passed_on)}. Waiver expires on ${formatDateDDMMYYYY(testRequirement.waiver.expires_on)}.`
-    : "";
+  const dropTestWaiverText = getDropTestWaiverText(testRequirement?.waiver);
   const [showShippingModal, setShowShippingModal] = useState(false);
   const [showEditShippingModal, setShowEditShippingModal] = useState(false);
   const [showEditInspectionModal, setShowEditInspectionModal] = useState(false);
@@ -3348,15 +3344,11 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                   <h3 className="h6 mb-0">{`Status: ${derivedOrderStatus} | Inspector: ${latestRequestEntry?.inspector?.name || qc?.inspector?.name || "Unassigned"}${qc.request_type === "AQL" ? " | AQL" : ""}`}</h3>
                 </div>
                 <div className="qc-order-status-tags">
-                  <button
-                    type="button"
-                    className={`qc-order-status-tag border-0${dropTestResult === "pass" ? " is-updated" : dropTestResult === "fail" ? " is-failed" : ""}`}
+                  <DropTestStatusTag
+                    requirement={testRequirement}
+                    loading={loadingTests}
                     onClick={() => setShowTestsModal(true)}
-                    title={dropTestWaiverText || "View Drop Test status and history"}
-                  >
-                    <span>Drop Test</span>
-                    <strong>{dropTestStatus}</strong>
-                  </button>
+                  />
                   <button
                     type="button"
                     className={`qc-order-status-tag border-0${shippingMarkUpdated ? " is-updated" : ""}`}

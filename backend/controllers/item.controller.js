@@ -50,6 +50,7 @@ const {
   compareInspectionSizeSnapshot,
 } = require("../helpers/inspectionSizeSnapshot");
 const { isValidInspectionHistoryRecord } = require("../services/validInspectionHistory.service");
+const { getItemDropTestStatus } = require("../services/dropTestRequirement.service");
 const { compareItemSizeDimensionVariance, compareWeightVariance } = require("../helpers/measurementMismatchRules");
 
 const {
@@ -4233,7 +4234,11 @@ exports.getItemDetails = async (req, res) => {
       .select("order_id item brand vendor status quantity archived qc_record reminders shipment updatedAt createdAt order_date ETD revised_ETD")
       .populate({
         path: "qc_record",
-        select: "inspector last_inspected_date request_date quantities inspection_record updatedAt",
+        select: [
+          "inspector last_inspected_date request_date quantities inspection_record updatedAt createdAt item.item_code",
+          "request_history._id request_history.request_date request_history.createdAt request_history.updatedAt",
+          "test_runs.test test_runs.test_version test_runs.request_key test_runs.result",
+        ].join(" "),
         populate: {
           path: "inspection_record",
           select: "inspection_date requested_date checked passed createdAt updatedAt",
@@ -4308,9 +4313,10 @@ exports.getItemDetails = async (req, res) => {
       Boolean(anchorInspectorId) &&
       anchorInspectorId === currentUserId;
 
-    const [files, finish] = await Promise.all([
+    const [files, finish, dropTest] = await Promise.all([
       buildItemDetailFilePayloads(item),
       enrichItemDetailFinishes(item, req),
+      getItemDropTestStatus(item, orders),
     ]);
     const productDatabaseRow = buildProductDatabaseRow(item, req.user);
 
@@ -4324,6 +4330,7 @@ exports.getItemDetails = async (req, res) => {
           ...files,
         },
         product_database: productDatabaseRow,
+        drop_test: dropTest,
         orders: orderRows,
         reminders: itemReminders.sort(
           (left, right) => new Date(right?.createdAt || 0) - new Date(left?.createdAt || 0),

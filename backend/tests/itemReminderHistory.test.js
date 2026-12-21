@@ -3,6 +3,7 @@ const test = require("node:test");
 const Item = require("../models/item.model");
 const Order = require("../models/order.model");
 const QC = require("../models/qc.model");
+const Test = require("../models/tests.model");
 const { getItems, getItemDetails } = require("../controllers/item.controller");
 
 const inspector = "507f1f77bcf86cd799439011";
@@ -87,19 +88,36 @@ test("item reminder filters count matches before pagination and retain both tags
   }
 });
 
-test("item details show archived PO status and scope reminder history by role", async (t) => {
+test("item details show the latest Drop Test, archived PO status, and scoped reminders", async (t) => {
+  const failedTest = { request_key: "history:active", test: "drop-test", test_version: "1", result: "fail" };
   const orders = [
-    order("ITEM.1", [resolvedQc, openAdmin], { order_id: "PO-1", qc_record: { inspector } }),
+    order("ITEM.1", [], {
+      order_id: "PO-3",
+      qc_record: { request_date: "2026-11-27" },
+    }),
+    order("ITEM.1", [resolvedQc, openAdmin], {
+      order_id: "PO-1",
+      qc_record: {
+        inspector,
+        request_history: [{ _id: "active", request_date: "2026-11-28" }],
+        test_runs: [failedTest],
+      },
+    }),
     order("ITEM.1", [{ ...openAdmin, _id: "archived" }], {
       order_id: "PO-2", quantity: 40, archived: true, status: "Cancelled",
+      qc_record: { request_date: "2026-11-29" },
     }),
   ];
-  t.mock.method(Item, "findOne", () => ({ select() { return this; }, lean: async () => ({ code: "ITEM.1" }) }));
+  t.mock.method(Item, "findOne", () => ({ select() { return this; }, lean: async () => ({ code: "ITEM.1", claim_percentage: 6 }) }));
   t.mock.method(Order, "find", (match) => ({
     select() { return this; }, populate() { return this; }, sort() { return this; },
-    lean: async () => JSON.stringify(match).includes("reminders.0") ? orders.slice(0, 1) : orders,
+    lean: async () => JSON.stringify(match).includes("reminders.0")
+      ? orders.filter((entry) => !entry.archived && entry.reminders.length)
+      : orders,
   }));
   t.mock.method(QC, "distinct", async () => ["507f1f77bcf86cd799439031"]);
+  t.mock.method(QC, "aggregate", async () => []);
+  t.mock.method(Test, "find", () => ({ select() { return this; }, lean: async () => [{ _id: "drop-test", version: "1" }] }));
   let assigned = true;
   t.mock.method(Order, "distinct", async (field, match) => {
     assert.equal(field, "item.item_code");
@@ -117,9 +135,11 @@ test("item details show archived PO status and scope reminder history by role", 
     await getItemDetails({ params: { itemCode: "ITEM.1" }, user }, res);
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.body.data.orders.map(({ po, current_status }) => [po, current_status]), [
+      ["PO-3", "Pending"],
       ["PO-1", "Pending"],
       ["PO-2", "Archived"],
     ]);
+    assert.deepEqual(res.body.data.drop_test, { result: "fail", missing_test_ids: [], waiver: null });
     assert.deepEqual(res.body.data.reminders.map(({ _id }) => _id), expected);
     if (expected.includes(resolvedQc._id)) {
       const closed = res.body.data.reminders.at(-1);
