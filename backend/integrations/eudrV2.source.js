@@ -66,6 +66,10 @@ async function snapshot(user, containerKey) {
       const codes = [...new Set(rows.filter(row => row.source === "order").map(row => row.itemCode).filter(Boolean))];
       const items = codes.length ? await Item.find({ code: { $in: codes } }).select("_id code description name timber_cft hs_code species_composition").session(session).lean() : [];
       result = normalizeSnapshot(containerKey, number, rows, vendors, items, user);
+      // Report completeness without exposing any shipment or vendor outside the actor's scope.
+      const orderCount = await Order.aggregate([...lines({}, number), { $count: "total" }]).collation({ locale: "en", strength: 2 }).session(session).option({ maxTimeMS: 5000 });
+      const sampleCount = await Sample.aggregate([...lines({}, number, true), { $count: "total" }]).collation({ locale: "en", strength: 2 }).session(session).option({ maxTimeMS: 5000 });
+      result.complete = result.groups.reduce((sum, group) => sum + group.items.length, 0) === (orderCount[0]?.total || 0) + (sampleCount[0]?.total || 0);
       if (Buffer.byteLength(JSON.stringify(result)) > 2 * 1024 * 1024) throw fail("CONTAINER_TOO_LARGE", "Snapshot exceeds the EUDR 2 MB response limit", 413);
     }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } });
   } finally { await session.endSession(); }

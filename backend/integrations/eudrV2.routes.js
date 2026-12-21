@@ -4,6 +4,7 @@ const auth = require("../middlewares/auth.middleware");
 const rateLimit = require("../middlewares/rateLimit.middleware");
 const A = require("./eudrV2.auth");
 const source = require("./eudrV2.source");
+const Vendor = require("../models/vendor.model");
 const { getUserBrandScope } = require("../services/userDataAccess.service");
 const router = express.Router();
 const run = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next);
@@ -43,6 +44,12 @@ router.get("/auth/users/:id", run(async (req, res) => {
   res.json({ user: await A.projection(await A.account(req.params.id, scope), context) });
 }));
 router.get("/species", run(async (_req, res) => res.json(await source.speciesCatalog())));
+router.get("/vendors", A.actor, run(async (req, res) => {
+  const scope = await A.projection(req.integrationUser, req.get("X-EUDR-Scope"));
+  const rows = await Vendor.find({ deleted_at: null, ...(scope.allVendors ? {} : { _id: { $in: scope.vendorIds } }) }).select("_id name").sort({ name: 1, _id: 1 }).limit(10001).lean();
+  if (rows.length > 10000) throw A.fail("DIRECTORY_TOO_LARGE", "Vendor directory exceeds the supported limit", 503);
+  res.json({ vendors: rows.map(row => ({ id: String(row._id), name: row.name })) });
+}));
 router.get("/containers", A.actor, run(async (req, res) => res.json(await source.search(req.integrationUser, req.query.query, req.query.page === undefined ? 1 : Number(req.query.page), req.query.limit === undefined ? 25 : Number(req.query.limit)))));
 router.get("/containers/:key", A.actor, run(async (req, res) => res.json(await source.snapshot(req.integrationUser, req.params.key))));
 router.use((_req, res) => res.status(404).json({ code: "NOT_FOUND", message: "Integration endpoint not found" }));

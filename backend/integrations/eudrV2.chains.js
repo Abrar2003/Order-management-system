@@ -45,7 +45,7 @@ async function getContainerChainLinks(containers, user) {
       for (const chain of chains) {
         if (!batchKeys.delete(chain?.containerKey)) throw new Error("Invalid EUDR container key");
         if (chain.chainId === null) {
-          links.set(chain.containerKey, { container_key: chain.containerKey });
+          links.set(chain.containerKey, { container_key: chain.containerKey, ...(chain.status === "linked" ? { status: "linked" } : {}) });
         } else {
           if (typeof chain.chainId !== "string" || !/^[a-f0-9]{24}$/.test(chain.chainId)) {
             throw new Error("Invalid EUDR chain ID");

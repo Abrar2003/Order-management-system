@@ -69,7 +69,7 @@ function ContainerEudrStatus({ row }) {
         href={base.replace(/\/$/, "") + "/api/auth/launch?" + params}
         onClick={(event) => event.stopPropagation()}
       >
-        EUDR chain started
+        {chain.status === "linked" ? "EUDR proofs linked" : "EUDR chain started"}
       </a>
     );
   }
