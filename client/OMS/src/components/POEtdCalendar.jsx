@@ -11,6 +11,7 @@ const STATUS_COLORS = Object.freeze({
   "Inspection Done": { backgroundColor: "#2563eb", borderColor: "#2563eb" },
   "Partial Shipped": { backgroundColor: "#7c3aed", borderColor: "#7c3aed" },
   Shipped: { backgroundColor: "#198754", borderColor: "#198754" },
+  "Shipped Late": { backgroundColor: "#dc3545", borderColor: "#dc3545" },
 });
 
 const toDateOnly = (value = "") => String(value).slice(0, 10);
@@ -59,7 +60,8 @@ const POEtdCalendar = ({ brand = "", country }) => {
   const events = useMemo(
     () =>
       orders.map((order) => {
-        const colors = STATUS_COLORS[order?.status] || STATUS_COLORS.Pending;
+        const calendarStatus = order?.shipped_late ? "Shipped Late" : order?.status;
+        const colors = STATUS_COLORS[calendarStatus] || STATUS_COLORS.Pending;
         return {
           id: order?.id,
           title: [order?.order_id, order?.vendor].filter(Boolean).join(" • "),
@@ -85,7 +87,11 @@ const POEtdCalendar = ({ brand = "", country }) => {
           `PO: ${details?.order_id || "N/A"}`,
           `Vendor: ${details?.vendor || "N/A"}`,
           `ETD: ${formatDateDDMMYYYY(details?.etd, "N/A")}`,
-          `Status: ${details?.status || "N/A"}`,
+          `Status: ${details?.shipped_late ? "Shipped Late" : details?.status || "N/A"}`,
+          details?.status === "Shipped"
+            ? `Latest Shipment Date: ${formatDateDDMMYYYY(details?.latest_shipment_date, "N/A")}`
+            : "",
+          details?.shipment_delay_days > 0 ? `Days Late: ${details.shipment_delay_days}` : "",
           `Total PO CBM: ${formatCbm(details?.total_po_cbm)} m³`,
           details?.brand ? `Brand: ${details.brand}` : "",
           details?.country ? `Country: ${details.country}` : "",
@@ -109,7 +115,7 @@ const POEtdCalendar = ({ brand = "", country }) => {
               className="home-po-etd-calendar-legend-swatch"
               style={{ backgroundColor: colors.backgroundColor }}
             />
-            {status}
+            {status === "Shipped" ? "Shipped (On Time / Undated)" : status}
           </span>
         ))}
       </div>

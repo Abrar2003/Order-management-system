@@ -3098,6 +3098,7 @@ const buildEtdCalendarRows = (
 ) => {
   const groupedOrders = new Map();
   const cbmByGroup = new Map();
+  const latestShipmentDateByGroup = new Map();
 
   for (const orderEntry of orderEntries) {
     const groupKey = buildEtdCalendarGroupKey(orderEntry);
@@ -3111,6 +3112,13 @@ const buildEtdCalendarRows = (
       preferInspected: true,
     });
     cbmByGroup.set(groupKey, (cbmByGroup.get(groupKey) || 0) + (cbmSummary.total || 0));
+    latestShipmentDateByGroup.set(
+      groupKey,
+      resolveLaterDate(
+        latestShipmentDateByGroup.get(groupKey),
+        resolveLatestShipmentDate(orderEntry?.shipment),
+      ),
+    );
 
     const effectiveEtd = resolveEffectiveOrderEtdDate(orderEntry);
     if (!effectiveEtd) continue;
@@ -3138,16 +3146,27 @@ const buildEtdCalendarRows = (
         !range ||
         (entry.etd >= range.start && entry.etd < range.end),
     )
-    .map(([groupKey, entry]) => ({
-      id: entry.id,
-      order_id: entry.order_id,
-      vendor: entry.vendor,
-      etd: toISODateString(entry.etd),
-      status: computeGroupedPoStatus(entry.statuses),
-      brand: entry.brand,
-      country: entry.country,
-      total_po_cbm: toRoundedCbmValue(cbmByGroup.get(groupKey)),
-    }))
+    .map(([groupKey, entry]) => {
+      const etd = toISODateString(entry.etd);
+      const status = computeGroupedPoStatus(entry.statuses);
+      const latestShipmentDate = toISODateString(latestShipmentDateByGroup.get(groupKey));
+      const shipmentDelayDays = status === "Shipped"
+        ? Math.max(0, diffUtcDays(latestShipmentDate, etd))
+        : 0;
+      return {
+        id: entry.id,
+        order_id: entry.order_id,
+        vendor: entry.vendor,
+        etd,
+        status,
+        latest_shipment_date: latestShipmentDate,
+        shipped_late: shipmentDelayDays > 0,
+        shipment_delay_days: shipmentDelayDays,
+        brand: entry.brand,
+        country: entry.country,
+        total_po_cbm: toRoundedCbmValue(cbmByGroup.get(groupKey)),
+      };
+    })
     .sort((left, right) =>
       left.etd.localeCompare(right.etd) ||
       left.order_id.localeCompare(right.order_id, undefined, { numeric: true }),
@@ -7358,7 +7377,7 @@ exports.getEtdCalendarOrders = async (req, res) => {
       order_id: { $in: candidateOrderIds },
     });
     const groupRows = await Order.find(groupMatch)
-      .select("_id order_id brand vendor ETD revised_ETD status item.item_code quantity total_po_cbm")
+      .select("_id order_id brand vendor ETD revised_ETD status item.item_code quantity total_po_cbm shipment.stuffing_date")
       .lean();
     const itemCodes = [...new Set(
       groupRows.map((row) => normalizeLooseString(row?.item?.item_code)).filter(Boolean),
