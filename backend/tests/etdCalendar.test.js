@@ -48,6 +48,7 @@ test("ETD calendar shows each PO once at its revised ETD with CBM from all lines
       candidateGroupKeys: new Set(["PO-234__brand__abc furniture"]),
       range,
       itemMap: new Map([["item-a", { cbm: { total: 0.5 } }]]),
+      referenceDate: "2026-10-02",
     },
   );
 
@@ -62,6 +63,7 @@ test("ETD calendar shows each PO once at its revised ETD with CBM from all lines
       latest_shipment_date: "2026-09-30",
       shipped_late: false,
       shipment_delay_days: 0,
+      shipment_overdue_days: 4,
       brand: "Brand",
       country: "China",
       total_po_cbm: 3.75,
@@ -117,9 +119,11 @@ test("ETD calendar detects late completed POs using the latest shipment date and
   const rows = buildEtdCalendarRows(orders, {
     candidateGroupKeys: new Set(orders.map((order) => `${order.order_id}__brand__abc furniture`)),
     range: resolveEtdCalendarRange("2026-09-01", "2026-10-01"),
+    referenceDate: "2026-10-10",
   });
 
   assert.ok(rows.every((row) => row.status === "Shipped"));
+  assert.ok(rows.every((row) => row.shipment_overdue_days === 0));
   assert.deepEqual(
     rows.map(({ order_id, etd, latest_shipment_date, shipped_late, shipment_delay_days }) =>
       [order_id, etd, latest_shipment_date, shipped_late, shipment_delay_days],
@@ -130,6 +134,54 @@ test("ETD calendar detects late completed POs using the latest shipment date and
       ["PO-LATE", "2026-09-28", "2026-10-02", true, 4],
       ["PO-SAME-DAY", "2026-09-28", "2026-09-28", false, 0],
       ["PO-UNDATED", "2026-09-28", "", false, 0],
+    ],
+  );
+});
+
+test("ETD calendar counts days overdue only for POs with shipment still outstanding", () => {
+  const shared = {
+    brand: "Brand",
+    vendor: { name: "ABC Furniture", country: "China" },
+    ETD: "2026-09-28",
+    status: "Pending",
+  };
+  const orders = [
+    { ...shared, order_id: "PO-PENDING" },
+    { ...shared, order_id: "PO-INSPECTING", status: "Under Inspection" },
+    { ...shared, order_id: "PO-PACKED", status: "Inspection Done" },
+    {
+      ...shared,
+      order_id: "PO-PARTIAL",
+      status: "Partial Shipped",
+      shipment: [{ stuffing_date: "2026-09-30" }],
+    },
+    { ...shared, order_id: "PO-DUE-TODAY", ETD: "2026-10-02" },
+    { ...shared, order_id: "PO-REVISED", revised_ETD: "2026-10-03" },
+    {
+      ...shared,
+      order_id: "PO-UNDATED-ITEM",
+      status: "Shipped",
+      shipment: [{ stuffing_date: "2026-09-29" }],
+    },
+    { ...shared, order_id: "PO-UNDATED-ITEM", ETD: null },
+  ];
+  const rows = buildEtdCalendarRows(orders, {
+    candidateGroupKeys: new Set(orders.map((order) => `${order.order_id}__brand__abc furniture`)),
+    range: resolveEtdCalendarRange("2026-09-01", "2026-11-01"),
+    referenceDate: new Date("2026-10-01T18:30:00.000Z"),
+  });
+
+  assert.ok(rows.every((row) => !row.shipped_late && row.shipment_delay_days === 0));
+  assert.deepEqual(
+    rows.map(({ order_id, status, shipment_overdue_days }) => [order_id, status, shipment_overdue_days]),
+    [
+      ["PO-INSPECTING", "Under Inspection", 4],
+      ["PO-PACKED", "Inspection Done", 4],
+      ["PO-PARTIAL", "Partial Shipped", 4],
+      ["PO-PENDING", "Pending", 4],
+      ["PO-UNDATED-ITEM", "Pending", 4],
+      ["PO-DUE-TODAY", "Pending", 0],
+      ["PO-REVISED", "Pending", 0],
     ],
   );
 });

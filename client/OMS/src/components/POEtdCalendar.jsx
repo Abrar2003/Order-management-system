@@ -12,6 +12,7 @@ const STATUS_COLORS = Object.freeze({
   "Partial Shipped": { backgroundColor: "#7c3aed", borderColor: "#7c3aed" },
   Shipped: { backgroundColor: "#198754", borderColor: "#198754" },
   "Shipped Late": { backgroundColor: "#dc3545", borderColor: "#dc3545" },
+  "Shipment Overdue": { backgroundColor: "#991b1b", borderColor: "#991b1b" },
 });
 
 const toDateOnly = (value = "") => String(value).slice(0, 10);
@@ -60,15 +61,21 @@ const POEtdCalendar = ({ brand = "", country }) => {
   const events = useMemo(
     () =>
       orders.map((order) => {
-        const calendarStatus = order?.shipped_late ? "Shipped Late" : order?.status;
+        let calendarStatus = order?.status;
+        if (order?.shipped_late) calendarStatus = "Shipped Late";
+        else if (order?.shipment_overdue_days > 0) calendarStatus = "Shipment Overdue";
+
+        const delayStatus = order?.shipped_late || order?.shipment_overdue_days > 0
+          ? calendarStatus
+          : "";
         const colors = STATUS_COLORS[calendarStatus] || STATUS_COLORS.Pending;
         return {
           id: order?.id,
-          title: [order?.order_id, order?.vendor].filter(Boolean).join(" • "),
+          title: [order?.order_id, delayStatus, order?.vendor].filter(Boolean).join(" • "),
           start: order?.etd,
           allDay: true,
           ...colors,
-          extendedProps: order,
+          extendedProps: { ...order, calendarStatus },
         };
       }),
     [orders],
@@ -87,11 +94,13 @@ const POEtdCalendar = ({ brand = "", country }) => {
           `PO: ${details?.order_id || "N/A"}`,
           `Vendor: ${details?.vendor || "N/A"}`,
           `ETD: ${formatDateDDMMYYYY(details?.etd, "N/A")}`,
-          `Status: ${details?.shipped_late ? "Shipped Late" : details?.status || "N/A"}`,
+          `Status: ${details?.calendarStatus || "N/A"}`,
+          details?.shipment_overdue_days > 0 ? `PO Status: ${details?.status || "N/A"}` : "",
           details?.status === "Shipped"
             ? `Latest Shipment Date: ${formatDateDDMMYYYY(details?.latest_shipment_date, "N/A")}`
             : "",
           details?.shipment_delay_days > 0 ? `Days Late: ${details.shipment_delay_days}` : "",
+          details?.shipment_overdue_days > 0 ? `Days Overdue: ${details.shipment_overdue_days}` : "",
           `Total PO CBM: ${formatCbm(details?.total_po_cbm)} m³`,
           details?.brand ? `Brand: ${details.brand}` : "",
           details?.country ? `Country: ${details.country}` : "",

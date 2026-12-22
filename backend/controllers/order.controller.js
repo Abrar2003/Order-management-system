@@ -3094,11 +3094,12 @@ const buildEtdCalendarGroupKey = (orderEntry = {}) =>
 
 const buildEtdCalendarRows = (
   orderEntries = [],
-  { candidateGroupKeys = new Set(), range = null, itemMap = new Map() } = {},
+  { candidateGroupKeys = new Set(), range = null, itemMap = new Map(), referenceDate = new Date() } = {},
 ) => {
   const groupedOrders = new Map();
   const cbmByGroup = new Map();
-  const latestShipmentDateByGroup = new Map();
+  const shipmentByGroup = new Map();
+  const today = toISODateString(referenceDate);
 
   for (const orderEntry of orderEntries) {
     const groupKey = buildEtdCalendarGroupKey(orderEntry);
@@ -3112,13 +3113,13 @@ const buildEtdCalendarRows = (
       preferInspected: true,
     });
     cbmByGroup.set(groupKey, (cbmByGroup.get(groupKey) || 0) + (cbmSummary.total || 0));
-    latestShipmentDateByGroup.set(
-      groupKey,
-      resolveLaterDate(
-        latestShipmentDateByGroup.get(groupKey),
-        resolveLatestShipmentDate(orderEntry?.shipment),
-      ),
+    const shipmentSummary = shipmentByGroup.get(groupKey) || { statuses: [], latestDate: null };
+    shipmentSummary.statuses.push(orderEntry?.status);
+    shipmentSummary.latestDate = resolveLaterDate(
+      shipmentSummary.latestDate,
+      resolveLatestShipmentDate(orderEntry?.shipment),
     );
+    shipmentByGroup.set(groupKey, shipmentSummary);
 
     const effectiveEtd = resolveEffectiveOrderEtdDate(orderEntry);
     if (!effectiveEtd) continue;
@@ -3131,13 +3132,11 @@ const buildEtdCalendarRows = (
         brand: normalizeLooseString(orderEntry?.brand) || "N/A",
         country: String(orderEntry?.vendor?.country || "").trim(),
         etd: effectiveEtd,
-        statuses: [],
       });
     }
 
     const groupedEntry = groupedOrders.get(groupKey);
     groupedEntry.etd = resolveEarlierDate(groupedEntry.etd, effectiveEtd);
-    groupedEntry.statuses.push(orderEntry?.status);
   }
 
   return [...groupedOrders]
@@ -3148,10 +3147,14 @@ const buildEtdCalendarRows = (
     )
     .map(([groupKey, entry]) => {
       const etd = toISODateString(entry.etd);
-      const status = computeGroupedPoStatus(entry.statuses);
-      const latestShipmentDate = toISODateString(latestShipmentDateByGroup.get(groupKey));
+      const shipmentSummary = shipmentByGroup.get(groupKey);
+      const status = computeGroupedPoStatus(shipmentSummary.statuses);
+      const latestShipmentDate = toISODateString(shipmentSummary.latestDate);
       const shipmentDelayDays = status === "Shipped"
         ? Math.max(0, diffUtcDays(latestShipmentDate, etd))
+        : 0;
+      const shipmentOverdueDays = status !== "Shipped"
+        ? Math.max(0, diffUtcDays(today, etd))
         : 0;
       return {
         id: entry.id,
@@ -3162,6 +3165,7 @@ const buildEtdCalendarRows = (
         latest_shipment_date: latestShipmentDate,
         shipped_late: shipmentDelayDays > 0,
         shipment_delay_days: shipmentDelayDays,
+        shipment_overdue_days: shipmentOverdueDays,
         brand: entry.brand,
         country: entry.country,
         total_po_cbm: toRoundedCbmValue(cbmByGroup.get(groupKey)),
