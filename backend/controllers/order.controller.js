@@ -1,6 +1,7 @@
 const XLSX = require("xlsx");
 const ExcelJS = require("exceljs");
 const path = require("path");
+const { createHash } = require("node:crypto");
 const Order = require("../models/order.model");
 const Vendor = require("../models/vendor.model");
 const referenceDocuments = require("../services/orderReferenceDocuments.service");
@@ -2269,6 +2270,7 @@ const createOrderEditLog = async ({
   calendarSyncResults = [],
   extraRemarks = [],
   itemHistoryOnly = false,
+  session = null,
 } = {}) => {
   const orderId = normalizeLooseString(
     afterSnapshot?.order_id || beforeSnapshot?.order_id,
@@ -2313,7 +2315,7 @@ const createOrderEditLog = async ({
       : null;
 
   try {
-    await OrderEditLog.create({
+    const entry = {
       edited_by: uploadedById,
       edited_by_name: String(
         reqUser?.name || reqUser?.username || reqUser?.email || "",
@@ -2333,8 +2335,11 @@ const createOrderEditLog = async ({
       changed_fields: editDetails.map((entry) => entry.field),
       changes: editDetails,
       remarks,
-    });
+    };
+    if (session) await OrderEditLog.create([entry], { session });
+    else await OrderEditLog.create(entry);
   } catch (orderEditLogError) {
+    if (session) throw orderEditLogError;
     console.error("Order edit log save failed:", {
       order_id: orderId,
       error: orderEditLogError?.message || String(orderEditLogError),
@@ -3014,6 +3019,25 @@ const computeOrderStatus = ({ orderQuantity, shippedQuantity, qcRecord }) => {
     qcRecord,
     allowCancelledOnZero: true,
   });
+};
+
+const updateQcOrderDemand = (qcRecord, quantity) => {
+  qcRecord.quantities = qcRecord.quantities || {};
+  const quantities = qcRecord.quantities;
+  const nonNegative = (value) => {
+    const parsed = Number(value || 0);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  };
+  const clampToDemand = (value) => Math.min(nonNegative(value), quantity);
+  const passed = clampToDemand(quantities.qc_passed);
+  const checked = clampToDemand(quantities.qc_checked);
+  quantities.client_demand = quantity;
+  quantities.qc_passed = passed;
+  quantities.qc_checked = checked;
+  quantities.quantity_requested = clampToDemand(quantities.quantity_requested);
+  quantities.vendor_provision = nonNegative(quantities.vendor_provision);
+  quantities.pending = Math.max(0, quantity - passed);
+  quantities.qc_rejected = Math.min(nonNegative(quantities.qc_rejected), Math.max(0, checked - passed));
 };
 
 const normalizePoBucket = (value = "") => {
@@ -5368,6 +5392,194 @@ exports.getManualOrderOptions = async (req, res) => {
   }
 };
 
+const findManualPoGroups = async (orderId, user, session = null) => {
+  const key = normalizeOrderKey(orderId);
+  if (!key) return [];
+  const suffix = /^\d+$/.test(key) ? "(?:\\.0+)?" : "";
+  const query = Order.find(applyDataAccessMatch({
+    ...ACTIVE_ORDER_MATCH,
+    order_id: { $regex: `^${escapeRegex(key)}${suffix}$`, $options: "i" },
+  }, user)).sort({ _id: 1 });
+  if (session) query.session(session);
+  else query.select("order_id brand vendor item quantity order_date ETD").lean();
+  const rows = await query;
+  const groups = new Map();
+  const legacyVendors = new Map();
+  for (const row of rows) {
+    const groupKey = await referenceDocuments.groupKey(row, legacyVendors);
+    if (!groups.has(groupKey)) groups.set(groupKey, { key: groupKey, rows: [] });
+    groups.get(groupKey).rows.push(row);
+  }
+  return [...groups.values()];
+};
+
+const commonManualDate = (rows, field) => {
+  const dates = new Set(rows.map((row) => toDateOnlyIso(row[field]) || ""));
+  return dates.size === 1 ? [...dates][0] : "";
+};
+
+exports.getManualOrderPo = async (req, res) => {
+  try {
+    const groups = await findManualPoGroups(req.query.order_id, req.user);
+    const result = await Promise.all(groups.map(async ({ key, rows }) => {
+      const anchor = rows[0];
+      return {
+        id: String(anchor._id),
+        order_id: anchor.order_id,
+        brand: anchor.brand,
+        vendor: getVendorName(anchor.vendor),
+        order_date: commonManualDate(rows, "order_date"),
+        ETD: commonManualDate(rows, "ETD"),
+        has_reference_documents: await referenceDocuments.hasReferenceDocuments(key),
+        items: rows.map((row) => ({
+          id: String(row._id),
+          item_code: row.item?.item_code || "",
+          description: row.item?.description || "",
+          quantity: row.quantity,
+          order_date: toDateOnlyIso(row.order_date) || "",
+          ETD: toDateOnlyIso(row.ETD) || "",
+        })),
+      };
+    }));
+    res.set("Cache-Control", "no-store");
+    return res.status(200).json({ groups: result });
+  } catch (error) {
+    console.error("Manual PO lookup failed:", error);
+    return res.status(500).json({ message: "Failed to load the PO. Try again." });
+  }
+};
+
+const manualPoError = (message, statusCode = 409) => Object.assign(
+  new Error(message), { statusCode, code: "MANUAL_PO_CHANGED" },
+);
+
+const getManualQuantityAdditions = (values) => {
+  if (!Array.isArray(values)) throw manualPoError("Invalid quantity additions.", 400);
+  const seen = new Set();
+  return values.map((value) => {
+    const id = String(value?.id || "");
+    const quantity = Number(value?.quantity);
+    const expected = Number(value?.expected_quantity);
+    if (!mongoose.isObjectIdOrHexString(id) || seen.has(id) ||
+        value?.expected_quantity == null || !Number.isFinite(expected) || expected < 0 ||
+        !Number.isFinite(quantity) || quantity <= 0 ||
+        !Number.isFinite(expected + quantity) || expected + quantity <= expected) {
+      throw manualPoError("Invalid confirmed quantity addition.", 400);
+    }
+    seen.add(id);
+    return { id, quantity, expected };
+  });
+};
+
+const readManualRequestReceipt = async ({ id, hash, user }, session = null) => {
+  const query = UploadLog.findById(id).select("+manual_request_hash");
+  if (session) query.session(session);
+  const receipt = await query;
+  if (receipt && (receipt.manual_request_hash !== hash || String(receipt.uploaded_by) !== String(user._id))) {
+    throw manualPoError("This save request was already used. Review the PO before saving again.");
+  }
+  return receipt;
+};
+
+const manualReceiptResponse = (receipt) => ({
+  message: "Orders saved successfully",
+  inserted_count: receipt.inserted_item_rows,
+  updated_count: receipt.updated_item_rows,
+  duplicate_count: 0,
+  duplicate_entries: [],
+  total_distinct_orders_uploaded: receipt.total_distinct_orders_uploaded,
+  vendor_summaries: receipt.vendor_summaries,
+  upload_log_id: receipt._id,
+});
+
+const increaseManualOrderQuantity = async (order, addition, user, session) => {
+  const before = buildOrderEditLogSnapshot(order);
+  const nextQuantity = addition.expected + addition.quantity;
+  let qcRecord = order.qc_record ? await QC.findById(order.qc_record).session(session) : null;
+  if (!qcRecord) qcRecord = await QC.findOne({ order: order._id }).session(session);
+  if (qcRecord) {
+    updateQcOrderDemand(qcRecord, nextQuantity);
+    if (!order.qc_record) order.qc_record = qcRecord._id;
+  }
+
+  order.quantity = nextQuantity;
+  let shippedQuantity = 0;
+  for (const shipment of order.shipment || []) {
+    shippedQuantity += Number(shipment.quantity || 0);
+    shipment.pending = Math.max(0, nextQuantity - shippedQuantity);
+  }
+  order.status = computeOrderStatus({ orderQuantity: nextQuantity, shippedQuantity, qcRecord });
+  order.updated_by = buildAuditActor(user);
+  await applyTotalPoCbmToOrder(order, { session });
+  await order.save({ session });
+  if (qcRecord) await qcRecord.save({ session });
+  await createOrderEditLog({
+    reqUser: user,
+    beforeSnapshot: before,
+    afterSnapshot: buildOrderEditLogSnapshot(order),
+    extraRemarks: ["Quantity increased through manual order upload."],
+    session,
+  });
+};
+
+const saveExistingManualPo = async ({ po, groupId, additions, orders, request, uploadId, log }) => {
+  const preparedUpload = await referenceDocuments.prepareManualAdditionUpload(po, uploadId, request.user);
+  return referenceDocuments.inTransaction(async (session) => {
+    const previousReceipt = await readManualRequestReceipt(request, session);
+    if (previousReceipt) return { receipt: previousReceipt, inserted: [], group: null };
+    const groups = await findManualPoGroups(po.order_id, request.user, session);
+    const group = groups.find(({ rows }) => String(rows[0]._id) === groupId);
+    if (!group) throw manualPoError("The PO or its brand/vendor changed. Reload the PO before saving.");
+    const anchor = group.rows[0];
+    if (group.key !== await referenceDocuments.groupKey(po)) {
+      throw manualPoError("The selected brand or vendor no longer matches the PO.");
+    }
+
+    // Write the same existing row for every submission in this group so concurrent
+    // transactions cannot both insert a previously absent item into the group.
+    await Order.updateOne({ _id: anchor._id }, { $inc: { manual_order_revision: 1 } }, { session, timestamps: false });
+    const rowsById = new Map(group.rows.map((row) => [String(row._id), row]));
+    const itemCodes = new Set(group.rows.map((row) => normalizeLooseString(row.item?.item_code).toUpperCase()));
+    for (const order of orders) {
+      const code = normalizeLooseString(order.item.item_code).toUpperCase();
+      if (itemCodes.has(code)) throw manualPoError(`${order.item.item_code} is already in this PO. Reload and confirm the addition.`);
+      itemCodes.add(code);
+    }
+    for (const addition of additions) {
+      const order = rowsById.get(addition.id);
+      if (!order || Number(order.quantity) !== addition.expected) {
+        throw manualPoError("An existing quantity changed. Reload the PO and confirm the addition again.");
+      }
+    }
+
+    await referenceDocuments.saveManualAdditionDocument(anchor, preparedUpload, request.user, session);
+    for (const addition of additions) {
+      await increaseManualOrderQuantity(rowsById.get(addition.id), addition, request.user, session);
+    }
+    const inserted = orders.length ? await Order.insertMany(orders.map((order) => ({
+      ...order, order_id: anchor.order_id, brand: anchor.brand, vendor: anchor.vendor,
+    })), { session, ordered: true, limit: 1 }) : [];
+    for (const row of inserted) {
+      await createOrderEditLog({
+        reqUser: request.user,
+        afterSnapshot: buildOrderEditLogSnapshot(row),
+        itemHistoryOnly: true,
+        extraRemarks: ["Order created manually."],
+        session,
+      });
+    }
+    const [receipt] = await UploadLog.create([{
+      ...log,
+      _id: request.id,
+      manual_request_hash: request.hash,
+      inserted_item_rows: inserted.length,
+      updated_item_rows: additions.length,
+      status: "success",
+    }], { session });
+    return { receipt, inserted, group: { order_id: anchor.order_id, brand: anchor.brand, vendor: getVendorName(anchor.vendor) } };
+  });
+};
+
 exports.createOrdersManually = async (req, res) => {
   const uploadedById =
     req.user?._id && mongoose.Types.ObjectId.isValid(req.user._id)
@@ -5394,13 +5606,35 @@ exports.createOrdersManually = async (req, res) => {
   try {
     const isGroupedManualPayload = Array.isArray(req.body?.items);
     const rows = buildManualOrderRows(req.body || {});
-    if (!rows.length) {
+    const existingGroupId = String(req.body?.existing_group_id || "");
+    let manualRequest = null;
+    let additions = [];
+    if (existingGroupId) {
+      const requestId = String(req.body?.request_id || "");
+      if (!isGroupedManualPayload || !mongoose.isObjectIdOrHexString(existingGroupId) ||
+          !mongoose.isObjectIdOrHexString(requestId)) {
+        throw manualPoError("Invalid manual PO save request.", 400);
+      }
+      additions = getManualQuantityAdditions(req.body?.quantity_additions ?? []);
+      manualRequest = {
+        id: requestId,
+        user: req.user,
+        hash: createHash("sha256").update(JSON.stringify([
+          existingGroupId, req.body.po, req.body.items, additions,
+        ])).digest("hex"),
+      };
+      const receipt = await readManualRequestReceipt(manualRequest);
+      if (receipt) return res.status(200).json(manualReceiptResponse(receipt));
+    } else if (req.body?.quantity_additions?.length) {
+      throw manualPoError("Select an existing PO before adding to its quantities.", 400);
+    }
+    if (!rows.length && !additions.length) {
       return res.status(400).json({
         message: "At least one manual order item is required",
       });
     }
 
-    totalRowsReceived = rows.length;
+    totalRowsReceived = rows.length + additions.length;
 
     const normalizeValue = (value) => normalizeLooseString(value);
     const normalizeKey = (orderId, itemCode) =>
@@ -5610,7 +5844,10 @@ exports.createOrdersManually = async (req, res) => {
       });
     }
 
-    totalRowsUnique = orders.length;
+    if (existingGroupId && duplicateEntries.length > 0) {
+      throw manualPoError("Combine and confirm duplicate item quantities before saving.", 400);
+    }
+    totalRowsUnique = orders.length + additions.length;
     totalDistinctOrdersUploaded = new Set(
       orders.map((order) => normalizeOrderKey(order.order_id)).filter(Boolean),
     ).size;
@@ -5703,7 +5940,7 @@ exports.createOrdersManually = async (req, res) => {
       });
 
     let newOrders = orders;
-    if (orders.length > 0) {
+    if (orders.length > 0 && !existingGroupId) {
       const existing = await Order.find({
         ...ACTIVE_ORDER_MATCH,
         $or: orders.map((order) => ({
@@ -5751,6 +5988,43 @@ exports.createOrdersManually = async (req, res) => {
         message: "Resolve or acknowledge the pending Admin reminders before adding these orders.",
         reminders: unacknowledgedAdminReminders,
       });
+    }
+
+    if (existingGroupId) {
+      const po = req.body.po || {};
+      if (![po.order_id, po.brand, po.vendor].every((value) => typeof value === "string" && value.trim())) {
+        throw manualPoError("Select the existing PO, brand and vendor before saving.", 400);
+      }
+      assertUserDataAccess(req.user, { brands: [po.brand], vendors: [po.vendor] });
+      const { receipt, inserted, group } = await saveExistingManualPo({
+        po, groupId: existingGroupId, additions, orders: newOrders, request: manualRequest,
+        uploadId: req.body.reference_document_upload_id,
+        log: {
+          ...uploadMeta,
+          total_rows_received: totalRowsReceived,
+          total_rows_unique: totalRowsUnique,
+          total_distinct_orders_uploaded: 1,
+          uploaded_brands: [po.brand],
+          uploaded_vendors: [po.vendor],
+          vendor_summaries: vendorSummaries,
+          remarks: [`${additions.length} existing item(s) increased.`],
+        },
+      });
+      if (inserted.length) {
+        try {
+          await upsertItemsFromOrders(inserted);
+        } catch (itemSyncError) {
+          console.error("Item sync after manual addition failed:", itemSyncError);
+        }
+      }
+      if (group) {
+        try {
+          await syncOrderGroup(group);
+        } catch (syncError) {
+          console.error("Calendar sync after manual addition failed:", syncError);
+        }
+      }
+      return res.status(inserted.length ? 201 : 200).json(manualReceiptResponse(receipt));
     }
 
     if (newOrders.length > 0) {
@@ -5875,7 +6149,8 @@ exports.createOrdersManually = async (req, res) => {
       });
     }
 
-    const isDocumentError = typeof error?.code === "string" && error.code.startsWith("REFERENCE_");
+    const isDocumentError = typeof error?.code === "string" &&
+      (error.code.startsWith("REFERENCE_") || error.code === "MANUAL_PO_CHANGED");
     return res.status(error?.statusCode || 500).json({
       message: isDocumentError ? error.message : "Manual order add failed",
       error: error.message,
@@ -11849,37 +12124,7 @@ exports.editOrder = async (req, res) => {
       qcRecord.order_meta.vendor = nextVendor;
 
       if (hasQuantity) {
-        const clampToDemand = (value) => {
-          const parsed = Number(value || 0);
-          if (!Number.isFinite(parsed) || parsed < 0) return 0;
-          return Math.min(parsed, nextQuantity);
-        };
-        const toNonNegativeQuantity = (value) => {
-          const parsed = Number(value || 0);
-          return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-        };
-
-        const nextPassed = clampToDemand(qcRecord.quantities.qc_passed);
-        const nextCheckedRaw = clampToDemand(qcRecord.quantities.qc_checked);
-        const nextChecked = nextCheckedRaw;
-        const nextRequested = clampToDemand(
-          qcRecord.quantities.quantity_requested,
-        );
-        const nextProvision = toNonNegativeQuantity(
-          qcRecord.quantities.vendor_provision,
-        );
-        const nextRejected = Math.min(
-          toNonNegativeQuantity(qcRecord.quantities.qc_rejected),
-          Math.max(0, nextChecked - nextPassed),
-        );
-
-        qcRecord.quantities.client_demand = nextQuantity;
-        qcRecord.quantities.qc_passed = nextPassed;
-        qcRecord.quantities.qc_checked = nextChecked;
-        qcRecord.quantities.quantity_requested = nextRequested;
-        qcRecord.quantities.vendor_provision = nextProvision;
-        qcRecord.quantities.pending = Math.max(0, nextQuantity - nextPassed);
-        qcRecord.quantities.qc_rejected = nextRejected;
+        updateQcOrderDemand(qcRecord, nextQuantity);
       }
     }
 

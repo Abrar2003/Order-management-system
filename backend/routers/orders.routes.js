@@ -24,6 +24,7 @@ const {
 const {
   uploadOrders,
   getManualOrderOptions,
+  getManualOrderPo,
   createOrdersManually,
   rectifyPdfOrders,
   getUploadLogs,
@@ -102,6 +103,13 @@ router.get(
   authenticate,
   requirePermission("orders", "create"),
   getManualOrderOptions,
+);
+
+router.get(
+  "/manual-po",
+  authenticate,
+  requirePermission("orders", "create"),
+  getManualOrderPo,
 );
 
 router.post("/reference-documents/uploads", authenticate, referenceDocuments.prepare);

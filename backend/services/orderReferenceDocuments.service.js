@@ -214,6 +214,36 @@ const insertManualOrders = async (orders, uploadIds, user) => {
   });
 };
 
+const hasReferenceDocuments = async (key, session = null) => Boolean(
+  await Order.exists({ [`${FIELD}.group_key`]: key }).session(session),
+);
+
+const prepareManualAdditionUpload = async (po, uploadId, user) => {
+  if (!uploadId) return null;
+  const upload = await findUpload(uploadId, user);
+  if (upload.order_row || upload.group_key !== await groupKey(po)) {
+    throw error(409, "This document upload belongs to a different PO.");
+  }
+  return readyUpload(upload);
+};
+
+const saveManualAdditionDocument = async (anchor, upload, user, session) => {
+  const key = await groupKey(anchor);
+  if (!upload) {
+    if (!await hasReferenceDocuments(key, session)) {
+      throw error(400, "Order Reference Documents are required for this PO.");
+    }
+    return;
+  }
+  if (upload.group_key !== key) {
+    throw error(409, "The PO changed during upload. Start the upload again.");
+  }
+  const batch = await consumeUpload(upload, user, session);
+  await Order.updateOne({ _id: anchor._id }, { $push: { [FIELD]: batch } }, {
+    session, runValidators: true, timestamps: false,
+  });
+};
+
 const appendBatch = async (id, uploadId, user) => {
   const upload = await findUpload(uploadId, user);
   const anchor = await activeOrder(id, user);
@@ -327,5 +357,6 @@ const cleanupExpiredUploads = async () => {
 
 module.exports = {
   activeOrder, addComment, appendBatch, cleanupExpiredUploads, fileLink, groupKey,
-  insertManualOrders, inTransaction, listBatches, moveBatches, prepareUpload,
+  hasReferenceDocuments, insertManualOrders, inTransaction, listBatches, moveBatches,
+  prepareManualAdditionUpload, prepareUpload, saveManualAdditionDocument,
 };

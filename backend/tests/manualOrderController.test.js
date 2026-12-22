@@ -261,6 +261,25 @@ test("skips duplicate item codes within the grouped PO", async (t) => {
   ]);
 });
 
+test("manual quantity additions require a selected PO and explicit positive additions", async (t) => {
+  t.mock.method(UploadLog, "create", async () => ({}));
+  t.mock.method(console, "error", () => {});
+  const item = { id: "64e000000000000000000001", expected_quantity: 2, quantity: 3 };
+  const body = { ...validBody(), items: [], quantity_additions: [item] };
+  const missingGroup = makeResponse();
+  await orderController.createOrdersManually(requestFor(body), missingGroup);
+  assert.equal(missingGroup.statusVal, 400);
+  assert.match(missingGroup.jsonVal.message, /select an existing PO/i);
+
+  const invalidQuantity = makeResponse();
+  await orderController.createOrdersManually(requestFor({
+    ...body, existing_group_id: item.id, request_id: "64e000000000000000000002",
+    quantity_additions: [{ ...item, quantity: -1 }],
+  }), invalidQuantity);
+  assert.equal(invalidQuantity.statusVal, 400);
+  assert.match(invalidQuantity.jsonVal.message, /invalid confirmed quantity addition/i);
+});
+
 test("Rectify records a saved description change without duplicating it on retry", async (t) => {
   stubManualOrderWrites(t);
   const order = {

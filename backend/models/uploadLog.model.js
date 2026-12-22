@@ -84,6 +84,8 @@ const UploadLogSchema = new mongoose.Schema(
     total_rows_received: { type: Number, default: 0, min: 0 },
     total_rows_unique: { type: Number, default: 0, min: 0 },
     inserted_item_rows: { type: Number, default: 0, min: 0 },
+    updated_item_rows: { type: Number, default: 0, min: 0 },
+    manual_request_hash: { type: String, select: false },
     duplicate_count: { type: Number, default: 0, min: 0 },
     duplicate_entries: { type: [DuplicateEntrySchema], default: [] },
 

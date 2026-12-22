@@ -3,20 +3,23 @@ const assert = require("node:assert/strict");
 const { Types } = require("mongoose");
 const replicaSet = require("./helpers/labelReplicaSet");
 const Order = require("../models/order.model");
+const OrderEditLog = require("../models/orderEditLog.model");
+const QC = require("../models/qc.model");
 const Vendor = require("../models/vendor.model");
 const Brand = require("../models/brand.model");
 const Upload = require("../models/orderReferenceUpload.model");
 const wasabi = require("../services/wasabiStorage.service");
 const documents = require("../services/orderReferenceDocuments.service");
-const { createOrdersManually, editCompleteOrder, getOrderById } = require("../controllers/order.controller");
+const { createOrdersManually, editCompleteOrder, getManualOrderPo, getOrderById } = require("../controllers/order.controller");
 
-const request = async (handler, user, body, id) => {
+const request = async (handler, user, body, id, query = {}) => {
   const res = {
     statusCode: 200,
+    set() { return this; },
     status(code) { this.statusCode = code; return this; },
     json(data) { this.data = data; },
   };
-  await handler({ user, body, params: { id } }, res);
+  await handler({ user, body, params: { id }, query }, res);
   return res;
 };
 
@@ -154,6 +157,97 @@ test("commits private reference batches to a PO and preserves history through or
   await assert.rejects(documents.fileLink(duplicateGroup, pdf._id, false), { statusCode: 404 });
   const scopedOwner = { ...owner, allowed_vendors: [vendor.name] };
   await assert.rejects(documents.activeOrder(duplicatePo._id, scopedOwner), { statusCode: 404 });
+
+  const lookup = await request(getManualOrderPo, owner, null, null, { order_id: po.order_id.toLowerCase() });
+  assert.equal(lookup.statusCode, 200, JSON.stringify(lookup.data));
+  assert.equal(lookup.data.groups.length, 2);
+  const scopedLookup = await request(getManualOrderPo, scopedOwner, null, null, { order_id: po.order_id });
+  assert.equal(scopedLookup.data.groups.length, 1);
+  const manualGroup = scopedLookup.data.groups[0];
+  assert.equal(manualGroup.vendor, vendor.name);
+  assert.equal(manualGroup.brand, po.brand);
+  assert.equal(manualGroup.has_reference_documents, true);
+  assert.equal(manualGroup.items.length, 3);
+  const noReferenceGroup = lookup.data.groups.find((entry) => entry.vendor === otherVendor.name);
+  assert.equal(noReferenceGroup.has_reference_documents, false);
+  const missingReference = await save({
+    po: { ...po, vendor: otherVendor.name }, items: [], existing_group_id: noReferenceGroup.id,
+    request_id: String(new Types.ObjectId()),
+    quantity_additions: [{ id: String(duplicatePo._id), expected_quantity: 1, quantity: 1 }],
+  });
+  assert.equal(missingReference.statusCode, 400);
+  assert.equal((await Order.findById(duplicatePo._id)).quantity, 1);
+  const newReference = await prepare(["legacy-addition.pdf"], null, { ...po, vendor: otherVendor.name });
+  put(newReference);
+  const legacyAddition = await save({
+    po: { ...po, vendor: otherVendor.name }, items: [], existing_group_id: noReferenceGroup.id,
+    request_id: String(new Types.ObjectId()), reference_document_upload_id: String(newReference.upload_id),
+    quantity_additions: [{ id: String(duplicatePo._id), expected_quantity: 1, quantity: 1 }],
+  });
+  assert.equal(legacyAddition.statusCode, 200, JSON.stringify(legacyAddition.data));
+  assert.equal(legacyAddition.data.updated_count, 1);
+  assert.equal((await documents.listBatches(duplicateGroup, manager)).length, 1);
+
+  const qc = await QC.create({
+    order: first._id, order_meta: { order_id: po.order_id, brand: po.brand, vendor: vendor.name },
+    item: { item_code: first.item.item_code, description: first.item.description },
+    request_date: "2026-10-02", last_inspected_date: "2026-10-02", createdBy: owner._id,
+    quantities: { client_demand: 1, quantity_requested: 1, qc_checked: 1, qc_passed: 1 },
+  });
+  const shipmentId = new Types.ObjectId();
+  await Order.updateOne({ _id: first._id }, { $set: {
+    status: "Shipped", qc_record: qc._id,
+    shipment: [{ _id: shipmentId, container: "SHIP-1", quantity: 1, pending: 0 }],
+  } });
+  const addition = {
+    existing_group_id: manualGroup.id,
+    request_id: String(new Types.ObjectId()),
+    quantity_additions: [{ id: String(first._id), expected_quantity: 1, quantity: 2 }],
+    items: [{ item_code: "REF-6", description: "Lamp", quantity: 4 }],
+  };
+  const result = await save(addition);
+  assert.equal(result.statusCode, 201, JSON.stringify(result.data));
+  assert.equal(result.data.updated_count, 1);
+  assert.equal(result.data.inserted_count, 1);
+  const repeated = await save(addition);
+  assert.equal(repeated.statusCode, 200, JSON.stringify(repeated.data));
+  assert.equal(repeated.data.updated_count, 1);
+  assert.equal(await Order.countDocuments({ order_id: po.order_id, "item.item_code": "REF-6" }), 1);
+  const reopened = await Order.findById(first._id).lean();
+  assert.equal(reopened.quantity, 3);
+  assert.notEqual(reopened.status, "Shipped");
+  assert.equal(String(reopened.shipment[0]._id), String(shipmentId));
+  assert.equal(reopened.shipment[0].quantity, 1);
+  assert.equal(reopened.shipment[0].pending, 2);
+  const nextQc = await QC.findById(qc._id).lean();
+  assert.equal(nextQc.quantities.client_demand, 3);
+  assert.equal(nextQc.quantities.pending, 2);
+  assert.equal(nextQc.quantities.qc_passed, 1);
+  assert.equal(await OrderEditLog.countDocuments({ order_row: first._id, "changes.field": "Quantity" }), 1);
+  assert.equal((await documents.listBatches(group, manager)).length, 3);
+  const stale = await save({ ...addition, request_id: String(new Types.ObjectId()), items: [] });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.data.code, "MANUAL_PO_CHANGED");
+  assert.equal((await Order.findById(first._id)).quantity, 3);
+
+  const concurrent = { ...addition, items: [{ item_code: "REF-7", description: "Stool", quantity: 1 }], quantity_additions: [] };
+  const competing = await Promise.all([1, 2].map(() => save({
+    ...concurrent, request_id: String(new Types.ObjectId()),
+  })));
+  assert.deepEqual(competing.map((response) => response.statusCode).sort(), [201, 409]);
+  assert.equal(await Order.countDocuments({ order_id: po.order_id, "item.item_code": "REF-7" }), 1);
+
+  const failedAddition = { ...addition, request_id: String(new Types.ObjectId()),
+    items: [{ item_code: "REF-8", description: "Sofa", quantity: 1 }],
+    quantity_additions: [{ id: String(first._id), expected_quantity: 3, quantity: 2 }],
+  };
+  const failAddedRows = t.mock.method(Order, "insertMany", async () => { throw new Error("test addition rollback"); });
+  assert.equal((await save(failedAddition)).statusCode, 500);
+  failAddedRows.mock.restore();
+  assert.equal((await Order.findById(first._id)).quantity, 3);
+  assert.equal((await QC.findById(qc._id)).quantities.client_demand, 3);
+  assert.equal(await OrderEditLog.countDocuments({ order_row: first._id, "changes.field": "Quantity" }), 1);
+
   await Order.updateOne({ _id: first._id }, { $set: { archived: true } });
   await assert.rejects(documents.activeOrder(first._id, owner), { statusCode: 404 });
   assert.equal((await documents.listBatches(group, manager))[2].files[0].comments.length, 2);
@@ -186,5 +280,5 @@ test("commits private reference batches to a PO and preserves history through or
   await documents.cleanupExpiredUploads();
   assert.equal(await Upload.countDocuments(), 0);
   assert.ok([...files.keys()].every((key) => key.includes("/files/")));
-  assert.equal(files.size, 5);
+  assert.equal(files.size, 6);
 });

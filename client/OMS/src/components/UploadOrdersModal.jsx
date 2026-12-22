@@ -6,6 +6,7 @@ import useOrderReferenceUpload from "../hooks/useOrderReferenceUpload";
 import {
   applyUploadedRows,
   createManualOrders,
+  getManualOrderPo,
   getManualOrderOptions,
   previewUploadOrders,
 } from "../services/orders.service";
@@ -30,6 +31,9 @@ const createEmptyManualPo = () => ({
 const toTrimmedString = (value) => String(value ?? "").trim();
 
 const normalizeCodeKey = (value) => toTrimmedString(value).toLowerCase();
+
+const createManualRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)),
+  (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const sortUniqueStrings = (values = []) =>
   [...new Set((Array.isArray(values) ? values : []).map((value) => toTrimmedString(value)).filter(Boolean))]
@@ -146,9 +150,16 @@ const UploadOrdersModal = ({
   const [loadingReferenceData, setLoadingReferenceData] = useState(false);
   const [error, setError] = useState("");
   const [mode, setMode] = useState(resolvedInitialMode);
-  const [nextRowId, setNextRowId] = useState(2);
+  const nextRowId = useRef(2);
   const [manualPo, setManualPo] = useState(createEmptyManualPo);
   const [manualRows, setManualRows] = useState([createEmptyManualRow(1)]);
+  const [manualLookup, setManualLookup] = useState({ status: "idle", groups: [] });
+  const [selectedManualGroup, setSelectedManualGroup] = useState(null);
+  const [quantityAdditions, setQuantityAdditions] = useState({});
+  const [lookupRefresh, setLookupRefresh] = useState(0);
+  const refreshGroupRef = useRef(null);
+  const lookupInputRef = useRef("");
+  const manualRequestRef = useRef(null);
   const [referenceFiles, setReferenceFiles] = useState([]);
   const referenceUpload = useOrderReferenceUpload();
   const [brandOptions, setBrandOptions] = useState([]);
@@ -182,20 +193,68 @@ const UploadOrdersModal = ({
   );
   const availableVendorOptions = useMemo(
     () => sortUniqueStrings(
-      vendorOptions
+      [...vendorOptions
         .filter((vendor) =>
           (Array.isArray(vendor?.brands) ? vendor.brands : []).some(
             (brand) => normalizeCodeKey(brand) === normalizeCodeKey(manualPo.brand),
           ),
         )
-        .map((vendor) => vendor?.name),
+        .map((vendor) => vendor?.name), ...(selectedManualGroup ? [selectedManualGroup.vendor] : [])],
     ),
-    [manualPo.brand, vendorOptions],
+    [manualPo.brand, vendorOptions, selectedManualGroup],
   );
   const mergedItemCodeOptions = useMemo(
-    () => sortUniqueStrings([...itemCodeOptions, ...manualRows.map((row) => row?.item_code)]),
-    [itemCodeOptions, manualRows],
+    () => sortUniqueStrings([...itemCodeOptions, ...manualRows.map((row) => row?.item_code),
+      ...(selectedManualGroup?.items || []).map((row) => row.item_code)]),
+    [itemCodeOptions, manualRows, selectedManualGroup],
   );
+  const loadedManualRows = selectedManualGroup?.items || [];
+  const manualLookupPending = manualLookup.status === "loading";
+  const requiresGroupSelection = manualLookup.groups.length > 0 && !selectedManualGroup;
+  const manualDetailsDisabled = manualLookupPending || manualLookup.status === "error" || requiresGroupSelection;
+  const requiresReferenceFile = !selectedManualGroup?.has_reference_documents;
+  const manualLookupOrderId = toTrimmedString(manualPo.order_id);
+
+  useEffect(() => {
+    const orderId = manualLookupOrderId;
+    if (!orderId) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await getManualOrderPo(orderId, controller.signal);
+        if (controller.signal.aborted || lookupInputRef.current !== orderId) return;
+        const groups = Array.isArray(response?.groups) ? response.groups : [];
+        const previousGroup = refreshGroupRef.current;
+        if (previousGroup && !groups.length) {
+          setManualLookup({ status: "error", groups: [] });
+          setError("The selected PO is no longer available. Retry the lookup or enter another PO.");
+          return;
+        }
+        refreshGroupRef.current = null;
+        const group = previousGroup
+          ? groups.find((entry) => entry.id === previousGroup.id || (
+            entry.order_id === previousGroup.order_id && normalizeCodeKey(entry.brand) === normalizeCodeKey(previousGroup.brand) &&
+            normalizeCodeKey(entry.vendor) === normalizeCodeKey(previousGroup.vendor)))
+          : groups.length === 1 ? groups[0] : null;
+        setManualLookup({ status: groups.length ? "found" : "new", groups });
+        setSelectedManualGroup(group || null);
+        if (groups.length) {
+          setManualPo((previous) => ({
+            ...previous, brand: group?.brand || "", vendor: group?.vendor || "",
+            order_date: group?.order_date || "", ETD: group?.ETD || "",
+          }));
+        }
+      } catch (lookupError) {
+        if (controller.signal.aborted || lookupInputRef.current !== orderId) return;
+        setManualLookup({ status: "error", groups: [] });
+        setError(lookupError?.response?.data?.message || "Failed to load the PO. Please retry.");
+      }
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [manualLookupOrderId, lookupRefresh]);
 
   useEffect(() => {
     setMode(resolvedInitialMode);
@@ -384,11 +443,54 @@ const UploadOrdersModal = ({
   };
 
   const handleManualPoChange = (field, value) => {
+    if (field === "order_id") {
+      const orderId = toTrimmedString(value);
+      if (orderId !== lookupInputRef.current) {
+        const wasExistingPo = selectedManualGroup || refreshGroupRef.current || manualLookup.groups.length;
+        if (wasExistingPo) {
+          const hasChanges = Object.keys(quantityAdditions).length ||
+            manualRows.some((row) => row.item_code || row.description || row.quantity) || referenceFiles.length;
+          if (hasChanges && !window.confirm("Change PO and discard unsaved additions?")) return;
+          setManualRows([createEmptyManualRow(nextRowId.current++)]);
+          setItemMetaByRow({});
+          setQuantityAdditions({});
+          setReferenceFiles([]);
+        }
+        setSelectedManualGroup(null);
+        setManualLookup({ status: orderId ? "loading" : "idle", groups: [] });
+        setError("");
+        lookupInputRef.current = orderId;
+        refreshGroupRef.current = null;
+        setManualPo((previous) => ({
+          ...(wasExistingPo ? createEmptyManualPo() : previous),
+          order_id: value,
+        }));
+        return;
+      }
+    }
     setManualPo((previousPo) => ({
       ...previousPo,
       [field]: value,
       ...(field === "brand" ? { vendor: "" } : {}),
     }));
+  };
+
+  const selectManualGroup = (id) => {
+    const group = manualLookup.groups.find((entry) => entry.id === id);
+    if (group?.id === selectedManualGroup?.id) return;
+    if (selectedManualGroup && (Object.keys(quantityAdditions).length ||
+        manualRows.some((row) => row.item_code || row.description || row.quantity) || referenceFiles.length) &&
+        !window.confirm("Change brand/vendor and discard unsaved additions?")) return;
+    setSelectedManualGroup(group || null);
+    setQuantityAdditions({});
+    setManualRows([createEmptyManualRow(nextRowId.current++)]);
+    setItemMetaByRow({});
+    setReferenceFiles([]);
+    setManualPo((previous) => ({
+      ...previous, brand: group?.brand || "", vendor: group?.vendor || "",
+      order_date: group?.order_date || "", ETD: group?.ETD || "",
+    }));
+    setError("");
   };
 
   const handleManualRowChange = (rowId, field, value) => {
@@ -413,6 +515,8 @@ const UploadOrdersModal = ({
             return {
               ...row,
               item_code: value,
+              targetRowId: "",
+              existingQuantityRowId: "",
               description: shouldClearDescription ? "" : row.description,
             };
           })(),
@@ -428,8 +532,8 @@ const UploadOrdersModal = ({
   };
 
   const addManualRow = () => {
-    setManualRows((prevRows) => [...prevRows, createEmptyManualRow(nextRowId)]);
-    setNextRowId((prev) => prev + 1);
+    const row = createEmptyManualRow(nextRowId.current++);
+    setManualRows((prevRows) => [...prevRows, row]);
   };
 
   const removeManualRow = (rowId) => {
@@ -531,15 +635,87 @@ const UploadOrdersModal = ({
     };
   };
 
+  const reconcileManualDuplicates = (rowsInput, additionsInput, onlyRowId = null) => {
+    let rows = [...rowsInput];
+    const additions = { ...additionsInput };
+    let changed = false;
+    for (const row of rowsInput) {
+      if (onlyRowId !== null && row.id !== onlyRowId) continue;
+      const itemKey = normalizeCodeKey(row.item_code);
+      const quantity = Number(row.quantity);
+      if (!itemKey || !Number.isFinite(quantity) || quantity <= 0) continue;
+      const existing = loadedManualRows.filter((entry) => normalizeCodeKey(entry.item_code) === itemKey);
+      if (row.existingQuantityRowId && !existing.some((entry) => entry.id === row.existingQuantityRowId)) {
+        return { rows, additions, changed, error: `${row.item_code}'s saved row is no longer available. Remove or re-enter this item before saving.` };
+      }
+      const savedTarget = existing.length === 1 ? existing[0] : existing.find((entry) => entry.id === row.targetRowId);
+      if (existing.length > 1 && !savedTarget) {
+        return { rows, additions, changed, error: `${row.item_code} has multiple saved rows. Select the row to increase.` };
+      }
+      const currentIndex = rows.findIndex((entry) => entry.id === row.id);
+      const earlier = rows.slice(0, currentIndex).find((entry) => normalizeCodeKey(entry.item_code) === itemKey);
+      const target = savedTarget || earlier;
+      if (!target) continue;
+      const currentQuantity = Number(target.quantity) + (existing.length ? Number(additions[target.id] || 0) : 0);
+      if (!Number.isFinite(currentQuantity) || currentQuantity < 0 || (!existing.length && currentQuantity === 0)) continue;
+      const newTotal = currentQuantity + quantity;
+      if (!Number.isFinite(newTotal) || newTotal <= currentQuantity) {
+        return { rows, additions, changed, error: `The combined quantity for ${row.item_code} is invalid.` };
+      }
+      const confirmed = window.confirm(`${target.item_code} is already in this PO.\n\nCurrent quantity: ${currentQuantity}\nAdditional quantity: ${quantity}\nNew total: ${newTotal}\n\nAdd this quantity?`);
+      if (confirmed && existing.length) additions[target.id] = Number(additions[target.id] || 0) + quantity;
+      if (confirmed && earlier && !existing.length) {
+        rows = rows.map((entry) => entry.id === earlier.id ? {
+          ...entry, quantity: newTotal, description: entry.description || row.description,
+        } : entry);
+      }
+      rows = rows.filter((entry) => entry.id !== row.id);
+      changed = true;
+    }
+    if (!rows.length) rows = [createEmptyManualRow(nextRowId.current++)];
+    return { rows, additions, changed, error: "" };
+  };
+
+  const applyReconciledManualRows = (result) => {
+    if (result.changed) {
+      setManualRows(result.rows);
+      setQuantityAdditions(result.additions);
+      setItemMetaByRow((previous) => Object.fromEntries(
+        Object.entries(previous).filter(([id]) => result.rows.some((row) => String(row.id) === id)),
+      ));
+    }
+    if (result.error) setError(result.error);
+  };
+
+  const handleManualQuantityBlur = (rowId) => {
+    applyReconciledManualRows(reconcileManualDuplicates(manualRows, quantityAdditions, rowId));
+  };
+
   const handleManualItemCodeBlur = async (rowId) => {
     const targetRow = manualRows.find((row) => row.id === rowId);
     if (!targetRow) return;
+
+    const duplicateResult = reconcileManualDuplicates(manualRows, quantityAdditions, rowId);
+    applyReconciledManualRows(duplicateResult);
+    if (duplicateResult.changed || duplicateResult.error) return;
 
     const sourceCodeKey = normalizeCodeKey(targetRow.item_code);
     if (!sourceCodeKey) {
       setItemMetaByRow((prev) => ({
         ...prev,
         [rowId]: buildItemMeta({ itemCode: "" }),
+      }));
+      return;
+    }
+
+    const savedRow = loadedManualRows.find((row) => row.id === targetRow.targetRowId) ||
+      loadedManualRows.find((row) => normalizeCodeKey(row.item_code) === sourceCodeKey);
+    if (savedRow) {
+      setManualRows((previous) => previous.map((row) => row.id === rowId ? {
+        ...row, description: savedRow.description,
+      } : row));
+      setItemMetaByRow((previous) => ({
+        ...previous, [rowId]: buildItemMeta({ itemCode: targetRow.item_code, existingDescription: savedRow.description }),
       }));
       return;
     }
@@ -584,12 +760,20 @@ const UploadOrdersModal = ({
       );
 
   const handleManualAdd = async () => {
-    const missingPoFields = getMissingManualPoFields(manualPo);
+    if (manualDetailsDisabled) return;
+    const reconciled = reconcileManualDuplicates(manualRows, quantityAdditions);
+    applyReconciledManualRows(reconciled);
+    if (reconciled.error) return;
+    const hasNewItems = getManualPayloadItems(reconciled.rows).length > 0;
+    const confirmedAdditions = loadedManualRows.filter((row) => reconciled.additions[row.id] > 0)
+      .map((row) => ({ id: row.id, expected_quantity: Number(row.quantity), quantity: reconciled.additions[row.id] }));
+    const missingPoFields = getMissingManualPoFields(manualPo).filter((field) =>
+      hasNewItems || !selectedManualGroup || (field !== "Order Date" && field !== "ETD"));
     if (missingPoFields.length > 0) {
       setError(`Complete the required PO fields: ${missingPoFields.join(", ")}`);
       return;
     }
-    if (referenceFiles.length === 0) {
+    if (requiresReferenceFile && referenceFiles.length === 0) {
       setError("Select at least one Order Reference Document.");
       return;
     }
@@ -598,13 +782,13 @@ const UploadOrdersModal = ({
       setLoading(true);
       setError("");
       const { rows: resolvedRows, metaByRow } =
-        await resolveRowsWithItemDescriptions(manualRows);
+        await resolveRowsWithItemDescriptions(reconciled.rows);
       setManualRows(resolvedRows);
       setItemMetaByRow((prev) => ({ ...prev, ...metaByRow }));
 
       const payloadItems = getManualPayloadItems(resolvedRows);
 
-      if (payloadItems.length === 0) {
+      if (payloadItems.length === 0 && confirmedAdditions.length === 0) {
         setError("Please add at least one item row.");
         return;
       }
@@ -621,37 +805,66 @@ const UploadOrdersModal = ({
       }
 
       const target = {
-        order_id: toTrimmedString(manualPo.order_id),
+        order_id: selectedManualGroup?.order_id || toTrimmedString(manualPo.order_id),
         brand: toTrimmedString(manualPo.brand),
         vendor: toTrimmedString(manualPo.vendor),
       };
-      await referenceUpload.submit({ po: target }, referenceFiles, async (referenceUploadId) => {
-        const payload = {
-          po: {
-            ...target,
-            order_date: toTrimmedString(manualPo.order_date),
-            ETD: toTrimmedString(manualPo.ETD),
-          },
-          items: payloadItems,
-          referenceUploadId,
-        };
+      const payload = {
+        po: {
+          ...target,
+          order_date: toTrimmedString(manualPo.order_date),
+          ETD: toTrimmedString(manualPo.ETD),
+        },
+        items: payloadItems,
+        ...(selectedManualGroup ? { existingGroupId: selectedManualGroup.id, quantityAdditions: confirmedAdditions } : {}),
+      };
+      if (selectedManualGroup) {
+        const fingerprint = JSON.stringify([payload, referenceFiles.map((file) => [file.name, file.size, file.lastModified])]);
+        if (manualRequestRef.current?.fingerprint !== fingerprint) {
+          manualRequestRef.current = { fingerprint, id: createManualRequestId() };
+        }
+        payload.requestId = manualRequestRef.current.id;
+      }
+      const commit = async (referenceUploadId) => {
+        const request = { ...payload, referenceUploadId };
         try {
-          await createManualOrders(payload);
+          return await createManualOrders(request);
         } catch (manualError) {
           const reminders = manualError?.response?.data?.reminders;
           if (manualError?.response?.data?.code !== "PENDING_ADMIN_REMINDERS" || !reminders?.length) {
             throw manualError;
           }
           window.alert(formatAdminReminderWarnings(reminders));
-          await createManualOrders({
-            ...payload,
+          return createManualOrders({
+            ...request,
             acknowledgedReminderIds: reminders.map((reminder) => reminder?._id).filter(Boolean),
           });
         }
-      });
+      };
+      const response = referenceFiles.length
+        ? await referenceUpload.submit({ po: target }, referenceFiles, commit)
+        : await commit();
+      if (selectedManualGroup) {
+        window.alert(`Saved ${Number(response?.inserted_count || 0)} new item(s) and increased ${Number(response?.updated_count || 0)} existing item(s).`);
+      }
       onSuccess?.();
       onClose?.();
     } catch (err) {
+      if (err?.response?.data?.code === "MANUAL_PO_CHANGED" && err?.response?.status === 409 && selectedManualGroup) {
+        const pendingRows = loadedManualRows.filter((row) => reconciled.additions[row.id] > 0)
+          .map((row) => ({
+            ...createEmptyManualRow(nextRowId.current++), item_code: row.item_code,
+            description: row.description, quantity: reconciled.additions[row.id],
+            targetRowId: row.id, existingQuantityRowId: row.id,
+          }));
+        setManualRows((previous) => [...previous.filter((row) => row.item_code || row.description || row.quantity), ...pendingRows]);
+        setQuantityAdditions({});
+        setManualLookup({ status: "loading", groups: [] });
+        refreshGroupRef.current = selectedManualGroup;
+        setSelectedManualGroup(null);
+        setLookupRefresh((previous) => previous + 1);
+        manualRequestRef.current = null;
+      }
       const missingEntries = Array.isArray(
         err?.response?.data?.missing_required_fields,
       )
@@ -863,6 +1076,14 @@ const UploadOrdersModal = ({
                             handleManualPoChange("order_id", event.target.value)
                           }
                         />
+                        {manualLookupPending && <small className="text-muted" role="status">Looking up PO…</small>}
+                        {manualLookup.status === "error" && (
+                          <button type="button" className="btn btn-link btn-sm p-0" onClick={() => {
+                            setManualLookup({ status: "loading", groups: [] });
+                            setError("");
+                            setLookupRefresh((previous) => previous + 1);
+                          }}>Retry lookup</button>
+                        )}
                       </div>
                       <div className="col-lg col-md-6">
                         <label className="form-label">Brand</label>
@@ -870,6 +1091,7 @@ const UploadOrdersModal = ({
                           className="form-select"
                           value={manualPo.brand}
                           required
+                          disabled={Boolean(selectedManualGroup) || manualDetailsDisabled}
                           onChange={(event) =>
                             handleManualPoChange("brand", event.target.value)
                           }
@@ -888,7 +1110,7 @@ const UploadOrdersModal = ({
                           className="form-select"
                           value={manualPo.vendor}
                           required
-                          disabled={!manualPo.brand || loadingReferenceData}
+                          disabled={!manualPo.brand || loadingReferenceData || Boolean(selectedManualGroup) || manualDetailsDisabled}
                           onChange={(event) =>
                             handleManualPoChange("vendor", event.target.value)
                           }
@@ -910,6 +1132,7 @@ const UploadOrdersModal = ({
                           className="form-control"
                           value={manualPo.order_date}
                           required
+                          disabled={manualDetailsDisabled}
                           onChange={(event) =>
                             handleManualPoChange("order_date", event.target.value)
                           }
@@ -922,14 +1145,33 @@ const UploadOrdersModal = ({
                           className="form-control"
                           value={manualPo.ETD}
                           required
+                          disabled={manualDetailsDisabled}
                           onChange={(event) =>
                             handleManualPoChange("ETD", event.target.value)
                           }
                         />
                       </div>
                     </div>
+                    {(manualLookup.groups.length > 1 || requiresGroupSelection) && (
+                      <div className="mt-3">
+                        <label className="form-label" htmlFor="manual-po-group">Select the PO's brand and vendor</label>
+                        <select id="manual-po-group" className="form-select" value={selectedManualGroup?.id || ""}
+                          onChange={(event) => selectManualGroup(event.target.value)}>
+                          <option value="">Select brand and vendor</option>
+                          {manualLookup.groups.map((group) => (
+                            <option key={group.id} value={group.id}>{group.brand} / {group.vendor} ({group.order_id})</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {selectedManualGroup && (
+                      <div className="small text-success mt-2" role="status">
+                        Loaded {loadedManualRows.length} existing item(s). Order date and ETD apply to new rows only.
+                      </div>
+                    )}
                     <div className="mt-3">
-                      <OrderReferenceFileInput files={referenceFiles} onChange={setReferenceFiles} required />
+                      <OrderReferenceFileInput files={referenceFiles} onChange={setReferenceFiles} required={requiresReferenceFile} disabled={manualDetailsDisabled} />
+                      {!requiresReferenceFile && <div className="small text-muted mt-1">Existing PO reference documents will be reused.</div>}
                       {referenceUpload.progress && <div className="small mt-2" role="status">{referenceUpload.progress}</div>}
                     </div>
                   </div>
@@ -943,6 +1185,7 @@ const UploadOrdersModal = ({
                     type="button"
                     className="btn btn-outline-primary btn-sm"
                     onClick={addManualRow}
+                    disabled={manualDetailsDisabled}
                   >
                     + Add Row
                   </button>
@@ -959,30 +1202,63 @@ const UploadOrdersModal = ({
                       </tr>
                     </thead>
                     <tbody>
+                      {loadedManualRows.map((row, index) => (
+                        <tr key={`saved-${row.id}`} className="table-light">
+                          <td>{index + 1}</td>
+                          <td>{row.item_code}</td>
+                          <td>{row.description}
+                            {(row.order_date !== selectedManualGroup?.order_date || row.ETD !== selectedManualGroup?.ETD) && (
+                              <div className="small text-muted">Order date {toUploadDateText(row.order_date)} · ETD {toUploadDateText(row.ETD)}</div>
+                            )}
+                          </td>
+                          <td>{Number(row.quantity) + Number(quantityAdditions[row.id] || 0)}
+                            {quantityAdditions[row.id] > 0 && <div className="small text-success">+{quantityAdditions[row.id]} to add</div>}
+                          </td>
+                          <td><small className="text-muted">Existing</small></td>
+                        </tr>
+                      ))}
                       {manualRows.map((row, index) => {
                         const itemMeta =
                           itemMetaByRow[row.id] || buildItemMeta({ itemCode: row.item_code });
+                        const matchingSavedRows = loadedManualRows.filter((saved) =>
+                          normalizeCodeKey(saved.item_code) === normalizeCodeKey(row.item_code));
 
                         return (
                           <tr key={row.id}>
-                            <td>{index + 1}</td>
+                            <td>{loadedManualRows.length + index + 1}</td>
                             <td>
                               <input
                                 type="text"
                                 className="form-control form-control-sm"
                                 value={row.item_code}
                                 list="manual-item-code-options"
+                                disabled={manualDetailsDisabled}
                                 onChange={(e) => handleManualRowChange(row.id, "item_code", e.target.value)}
                                 onBlur={() => {
                                   handleManualItemCodeBlur(row.id);
                                 }}
                               />
+                              {matchingSavedRows.length > 1 && (
+                                <select className="form-select form-select-sm mt-1" aria-label="Select existing item row"
+                                  value={row.targetRowId || ""} disabled={manualDetailsDisabled} onChange={(event) => {
+                                    handleManualRowChange(row.id, "targetRowId", event.target.value);
+                                    setError("");
+                                  }} onBlur={() => handleManualQuantityBlur(row.id)}>
+                                  <option value="">Select saved row</option>
+                                  {matchingSavedRows.map((saved) => (
+                                    <option key={saved.id} value={saved.id}>
+                                      Row {loadedManualRows.indexOf(saved) + 1} · {saved.description} · Qty {Number(saved.quantity) + Number(quantityAdditions[saved.id] || 0)}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </td>
                             <td>
                               <input
                                 type="text"
                                 className="form-control form-control-sm"
                                 value={row.description}
+                                disabled={manualDetailsDisabled}
                                 readOnly={itemMeta.hasExistingDescription}
                                 required={itemMeta.requiresDescription}
                                 placeholder={
@@ -1010,7 +1286,9 @@ const UploadOrdersModal = ({
                                 step="1"
                                 className="form-control form-control-sm"
                                 value={row.quantity}
+                                disabled={manualDetailsDisabled}
                                 onChange={(e) => handleManualRowChange(row.id, "quantity", e.target.value)}
+                                onBlur={() => handleManualQuantityBlur(row.id)}
                               />
                             </td>
                             <td>
@@ -1018,7 +1296,7 @@ const UploadOrdersModal = ({
                                 type="button"
                                 className="btn btn-outline-danger btn-sm"
                                 onClick={() => removeManualRow(row.id)}
-                                disabled={manualRows.length === 1}
+                                disabled={manualRows.length === 1 || manualDetailsDisabled}
                               >
                                 Remove
                               </button>
@@ -1055,7 +1333,7 @@ const UploadOrdersModal = ({
               Cancel
             </button>
             {mode === "manual" ? (
-              <button type="button" className="btn btn-primary" onClick={handleManualAdd} disabled={loading}>
+              <button type="button" className="btn btn-primary" onClick={handleManualAdd} disabled={loading || manualDetailsDisabled || (selectedManualGroup && !Object.keys(quantityAdditions).length && getManualPayloadItems().length === 0)}>
                 {loading ? "Saving..." : "Save Orders"}
               </button>
             ) : (

@@ -164,6 +164,7 @@ const Order_Schema = new mongoose.Schema(
       default: undefined,
       select: false,
     },
+    manual_order_revision: { type: Number, default: 0, select: false },
     archived: { type: Boolean, default: false },
     archived_remark: { type: String, default: "" },
     archived_at: { type: Date, default: null },

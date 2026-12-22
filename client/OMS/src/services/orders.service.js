@@ -52,12 +52,20 @@ export const getManualOrderOptions = async () => {
   return res.data;
 };
 
-export const createManualOrders = async ({ po = {}, items = [], acknowledgedReminderIds = [], referenceUploadId } = {}) => {
+export const getManualOrderPo = async (orderId, signal) => {
+  const res = await axios.get("/orders/manual-po", { params: { order_id: orderId }, signal });
+  return res.data;
+};
+
+export const createManualOrders = async ({ po = {}, items = [], acknowledgedReminderIds = [], referenceUploadId, existingGroupId, quantityAdditions, requestId } = {}) => {
   const res = await axios.post("/orders/manual-orders", {
     po,
     items,
     reference_document_upload_id: referenceUploadId,
     acknowledged_admin_reminder_ids: acknowledgedReminderIds,
+    existing_group_id: existingGroupId,
+    quantity_additions: quantityAdditions,
+    request_id: requestId,
   });
 
   return res.data;
