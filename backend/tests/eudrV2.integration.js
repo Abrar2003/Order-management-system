@@ -21,6 +21,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   const storage = await fs.mkdtemp(path.join(os.tmpdir(), "oms-v2-e2e-"));
   t.after(async () => { assert.ok(storage.startsWith(os.tmpdir() + path.sep)); assert.ok(path.basename(storage).startsWith("oms-v2-e2e-")); await fs.rm(storage, { recursive: true, force: true }); });
   const oid = () => new mongoose.Types.ObjectId();
+  const shipping_ETA = new Date("2026-12-28");
   const admin = oid(), restricted = oid(), denied = oid(), brandA = oid(), brandB = oid(), vendorA = oid(), vendorB = oid(), itemId = oid(), orderId = oid(), shipmentId = oid();
   const password = await bcrypt.hash("test-only-password", 4);
   await db.collection("users").insertMany([
@@ -38,13 +39,13 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
     inspected_item_sizes: [{ remark: "item", L: 10, B: 10, H: 10, net_weight: 1 }], inspected_box_sizes: [{ remark: "box", box_type: "individual", L: 12, B: 12, H: 12, gross_weight: 2 }] });
   await db.collection("orders").insertMany([
     { _id: orderId, order_id: "PO-V2", brand: "Giga", vendor: { vendor_id: vendorA, name: "Vendor A" }, item: { item_code: "96517", description: "Wood chair" }, quantity: 999, status: "Partial Shipped", archived: false, shipment: [
-      { _id: shipmentId, container: "TEST-V2-001", quantity: 100, invoice_number: "EXP-1", stuffing_date: new Date("2026-10-20") },
-      { _id: oid(), container: "TEST-V2-001", quantity: 25, invoice_number: "EXP-2", stuffing_date: new Date("2026-10-21") },
+      { _id: shipmentId, container: "TEST-V2-001", quantity: 100, invoice_number: "EXP-1", stuffing_date: new Date("2026-10-20"), shipping_ETA },
+      { _id: oid(), container: "TEST-V2-001", quantity: 25, invoice_number: "EXP-2", stuffing_date: new Date("2026-10-21"), shipping_ETA },
       { _id: oid(), container: "NOT-STUFFED", quantity: 0, invoice_number: "EMPTY" },
     ] },
-    { _id: oid(), order_id: "PO-OTHER", brand: "By Boo", vendor: { vendor_id: vendorB, name: "Vendor B" }, item: { item_code: "96517" }, quantity: 10, shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 10, invoice_number: "OTHER", stuffing_date: new Date("2026-10-21") }] },
+    { _id: oid(), order_id: "PO-OTHER", brand: "By Boo", vendor: { vendor_id: vendorB, name: "Vendor B" }, item: { item_code: "96517" }, quantity: 10, shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 10, invoice_number: "OTHER", stuffing_date: new Date("2026-10-21"), shipping_ETA }] },
     { _id: oid(), order_id: "PO-PRIVATE", brand: "By Boo", vendor: { vendor_id: vendorB, name: "Vendor B" }, item: { item_code: "96517" }, quantity: 1, shipment: [{ _id: oid(), container: "PRIVATE-ONLY", quantity: 1, invoice_number: "PRIVATE" }] },
-    { _id: oid(), order_id: "PO-CROSS-BRAND", brand: "By Boo", vendor: { vendor_id: vendorA, name: "Vendor A" }, item: { item_code: "96517" }, quantity: 5, shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 5, invoice_number: "EXP-1", stuffing_date: new Date("2026-10-21") }] },
+    { _id: oid(), order_id: "PO-CROSS-BRAND", brand: "By Boo", vendor: { vendor_id: vendorA, name: "Vendor A" }, item: { item_code: "96517" }, quantity: 5, shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 5, invoice_number: "EXP-1", stuffing_date: new Date("2026-10-21"), shipping_ETA }] },
   ]);
   await Species.createCollection(); await Species.createIndexes();
   const legacySpeciesId = oid();
@@ -88,7 +89,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   const mango = (await normal("/wood-species", { method: "POST", body: { name: "Mango", scientific_name: "Mangifera indica" }, expected: 201 })).data.data;
   const acacia = (await normal("/wood-species", { method: "POST", body: { name: "Acacia", scientific_name: "Acacia nilotica" }, expected: 201 })).data.data;
   const sampleId = oid();
-  await db.collection("samples").insertOne({ _id: sampleId, code: "SAMPLE-V2", description: "Stuffed sample", brand: "Giga", vendor: [{ vendor_id: vendorA, name: "Vendor A" }], timber_cft: 0.2, hs_code: "940161", species_composition: [{ species: new mongoose.Types.ObjectId(mango._id), share_bp: 10000 }], shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 3, invoice_number: "EXP-SAMPLE", stuffing_date: new Date("2026-10-21") }] });
+  await db.collection("samples").insertOne({ _id: sampleId, code: "SAMPLE-V2", description: "Stuffed sample", brand: "Giga", vendor: [{ vendor_id: vendorA, name: "Vendor A" }], timber_cft: 0.2, hs_code: "940161", species_composition: [{ species: new mongoose.Types.ObjectId(mango._id), share_bp: 10000 }], shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 3, invoice_number: "EXP-SAMPLE", stuffing_date: new Date("2026-10-21"), shipping_ETA }] });
   await normal("/wood-species", { method: "POST", body: { name: "mango", scientific_name: "Other name" }, expected: 409 });
   await normal(`/wood-species/${acacia._id}`, { method: "PATCH", body: { active: false } });
   assert.ok(!(await normal("/wood-species?query=Acacia")).data.data.length);
@@ -160,10 +161,10 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   assert.deepEqual(detailCodes.get("96517"), ["940360", true]);
   assert.deepEqual(detailCodes.get("SAMPLE-V2"), ["940161", true]);
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "94032000" } });
-  const datedContainer = await containerRow("&from_date=2026-10-20&to_date=2026-10-20");
-  assert.equal(datedContainer.total_quantity, 100);
-  assert.equal(datedContainer.eudr_status, "required", "The matching six-digit sample is outside the date filter");
-  assert.deepEqual(datedContainer.item_details.map(item => [item.hs_code, item.eudr_match]), [["94032000", false]]);
+  const filteredContainer = await containerRow("&vendor=Vendor%20B&from_date=2026-10-21&to_date=2026-10-21");
+  assert.equal(filteredContainer.total_quantity, 10);
+  assert.equal(filteredContainer.eudr_status, "required", "The matching six-digit sample is outside the vendor filter");
+  assert.deepEqual(filteredContainer.item_details.map(item => [item.hs_code, item.eudr_match]), [["94032000", false]]);
   await db.collection("items").updateOne({ _id: itemId }, { $set: { hs_code: "940360" } });
 
   // Real state cookie, HTML handoff and signed redemption through the actual EUDR app.
@@ -223,7 +224,7 @@ test("real OMS and EUDR V2 authenticate, exchange scoped source facts and create
   await db.collection("samples").insertOne({
     _id: privateSampleId, code: "PRIVATE-SAMPLE", brand: "By Boo", hs_code: "940360",
     vendor: [{ vendor_id: vendorB, name: "Vendor B" }],
-    shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 1 }],
+    shipment: [{ _id: oid(), container: "TEST-V2-001", quantity: 1, shipping_ETA }],
   });
   assert.equal((await containerRow()).eudr_status, "required");
   await db.collection("users").updateOne({ _id: admin }, { $set: { allowed_brands: [brandA], allowed_vendors: ["Vendor A"] } });

@@ -7,9 +7,16 @@ test("container date ranges and exports use the selected container date and keep
   const Sample = require("../models/sample.model");
   const eudrStatus = require("../services/containerEudr.service");
   const eudrChains = require("../integrations/eudrV2.chains");
+  const { key } = require("../integrations/eudrV2.source");
   const pdfRenderer = require("../services/pdfRenderer");
-  t.mock.method(eudrStatus, "getContainerEudrStatuses", async () => new Map());
-  t.mock.method(eudrChains, "getContainerChainLinks", async () => ({ links: new Map(), unavailable: false }));
+  const getStatuses = t.mock.method(eudrStatus, "getContainerEudrStatuses", async (containers) => new Map(
+    containers.map((container) => [key(container), container === "HSN" ? "needs_hsn_review" : container === "NO-EUDR" ? "not_required" : "required"]),
+  ));
+  const getChains = t.mock.method(eudrChains, "getContainerChainLinks", async (containers) => ({
+    links: new Map(containers.filter((container) => ["LINKED", "SHIPPING"].includes(container))
+      .map((container) => [key(container), { container_key: key(container) }])),
+    unavailable: false,
+  }));
   t.mock.method(pdfRenderer, "renderPdf", async (report) => report);
   const { getContainersDb, exportContainersDb, exportFilteredContainerReport } = require("../controllers/order.controller");
 
@@ -26,13 +33,16 @@ test("container date ranges and exports use the selected container date and keep
   });
   t.mock.method(Order, "find", () => query([
     order("PO-1", [
-      shipment("SHIPPING", "2026-12-10", "2026-12-19", "2026-12-22", true),
-      shipment("SHIPPING", "2026-12-11", "2026-12-19", "2026-12-22"),
+      shipment("SHIPPING", "2026-12-10", "2026-12-19", "2026-12-27", true),
+      shipment("SHIPPING", "2026-12-11", "2026-12-19", "2026-12-27"),
     ]),
     order("PO-2", [shipment("DEPARTING", "2026-12-01", "2026-12-11", "2026-12-19")]),
     order("PO-3", [shipment("ARRIVING", "2026-12-02", "2026-12-05", "2026-12-11")], "Vietnam"),
-    order("PO-4", [shipment("LATER", "2026-12-03", "2026-12-06", "2026-12-12")]),
+    order("PO-4", [shipment("LATER", "2026-12-03", "2026-12-06", "2026-12-28")]),
     order("PO-5", [shipment("MISSING", "2026-12-01", null, null)]),
+    order("PO-6", [shipment("HSN", "2026-12-03", "2026-12-06", "2026-12-29")]),
+    order("PO-7", [shipment("NO-EUDR", "2026-12-03", "2026-12-06", "2026-12-30")]),
+    order("PO-8", [shipment("LINKED", "2026-12-03", "2026-12-06", "2026-12-31")]),
   ]));
   t.mock.method(Sample, "find", () => query([{
     brand: "Brand A", vendor: [{ name: "Vendor A", country: "India" }],
@@ -67,7 +77,21 @@ test("container date ranges and exports use the selected container date and keep
   assert.equal(arriving.summary.total, 1);
   assert.equal((await list({ ...range, date_type: "eta", country: "India" })).summary.total, 0);
   assert.deepEqual((await list({ date_type: "eta", to_date: "2026-12-11" })).data.map((row) => row.container), ["ARRIVING"]);
-  assert.equal((await list({ date_type: "eta" })).summary.total, 5);
+  assert.equal((await list({ date_type: "eta" })).summary.total, 8);
+
+  const applicableContainers = ["HSN", "LATER", "LINKED", "NO-EUDR"];
+  const withEudr = await list({ include_eudr_status: "true" });
+  const rowsByContainer = new Map(withEudr.data.map((row) => [row.container, row]));
+  assert.deepEqual([...getStatuses.mock.calls[0].arguments[0]].sort(), applicableContainers);
+  assert.deepEqual([...getChains.mock.calls[0].arguments[0]].sort(), applicableContainers);
+  for (const container of ["SHIPPING", "DEPARTING", "ARRIVING", "MISSING"]) {
+    assert.equal(rowsByContainer.get(container).eudr_status, "not_applicable");
+    assert.equal(rowsByContainer.get(container).eudr_chain, null);
+  }
+  assert.equal(rowsByContainer.get("LATER").eudr_status, "required");
+  assert.equal(rowsByContainer.get("HSN").eudr_status, "needs_hsn_review");
+  assert.equal(rowsByContainer.get("NO-EUDR").eudr_status, "not_required");
+  assert.deepEqual(rowsByContainer.get("LINKED").eudr_chain, { container_key: key("LINKED") });
 
   const filters = { ...range, date_type: "etd", country: "India", checked_status: "partially checked" };
   const filtered = await list(filters);
@@ -83,6 +107,18 @@ test("container date ranges and exports use the selected container date and keep
   assert.equal(records[0].ETD, "11/12/2026");
   assert.equal(records[0].Country, "India");
   assert.equal(records[0]["Checked Status"], "Partially Checked");
+  assert.equal(records[0]["EUDR Required"], "NA");
+
+  await exportContainersDb({ query: {}, user }, exported);
+  const allWorkbook = XLSX.read(exported.body, { type: "buffer" });
+  const eudrLabels = new Map(XLSX.utils.sheet_to_json(allWorkbook.Sheets.Containers)
+    .map((row) => [row.Container, row["EUDR Required"]]));
+  assert.equal(eudrLabels.get("SHIPPING"), "NA");
+  assert.equal(eudrLabels.get("MISSING"), "NA");
+  assert.equal(eudrLabels.get("LATER"), "EUDR required");
+  assert.equal(eudrLabels.get("HSN"), "Needs HSN review");
+  assert.equal(eudrLabels.get("NO-EUDR"), "Not required");
+  assert.equal(eudrLabels.get("LINKED"), "EUDR chain started");
 
   const pdfResponse = {
     attachment(filename) { this.filename = filename; return this; },

@@ -11474,14 +11474,16 @@ const getContainerFilters = (query) => ({
 });
 
 const addContainerEudrStatus = async (rows, user) => {
-  const containers = rows.map((row) => row.container);
+  const containers = rows
+    .filter((row) => row.shipping_ETA && row.shipping_ETA >= "2026-12-28")
+    .map((row) => row.container);
   const [statuses, chains] = await Promise.all([
     getContainerEudrStatuses(containers, user, ACTIVE_ORDER_MATCH),
     getContainerChainLinks(containers, user),
   ]);
   for (const row of rows) {
     const containerKey = eudrContainerKey(row.container);
-    row.eudr_status = statuses.get(containerKey);
+    row.eudr_status = statuses.get(containerKey) ?? "not_applicable";
     row.eudr_chain = chains.links.get(containerKey) || null;
   }
   return chains.unavailable;
@@ -11540,6 +11542,7 @@ exports.exportContainersDb = async (req, res) => {
       required: "EUDR required",
       needs_hsn_review: "Needs HSN review",
       not_required: "Not required",
+      not_applicable: "NA",
     };
     const dataRows = rows.map((row) => [
       row.container,

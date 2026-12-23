@@ -66,6 +66,7 @@ const getCheckedStatusClassName = (status) => {
 };
 
 function ContainerEudrStatus({ row }) {
+  if (row.eudr_status === "not_applicable") return "NA";
   const chain = row.eudr_chain;
   if (chain) {
     const base = import.meta.env.VITE_EUDR_V2_URL || "/eudr-tool/";
@@ -986,7 +987,7 @@ const Containers = () => {
                                             <td>{item.item_code || "N/A"}</td>
                                             <td className="text-nowrap">
                                               {item.hs_code || "—"}
-                                              {item.eudr_match && (
+                                              {row.eudr_status !== "not_applicable" && item.eudr_match && (
                                                 <span className="container-eudr-required fw-semibold small d-block">
                                                   EUDR match
                                                 </span>
