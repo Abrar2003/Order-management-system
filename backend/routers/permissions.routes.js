@@ -12,6 +12,7 @@ const {
   getUserDataAccessSettings,
   resetRolePermissionDefaults,
   updateUserDataAccessSettings,
+  updateUserRole,
   updateRolePermissions,
 } = require("../controllers/permission.controller");
 
@@ -24,6 +25,15 @@ router.use(auth, requireAdminOnlyPermissionManagement);
 router.get("/", getPermissions);
 router.get("/users/access", getUserDataAccessSettings);
 router.patch("/users/:userId/access", updateUserDataAccessSettings);
+router.patch(
+  "/users/:userId/role",
+  requirePermission("users", "edit"),
+  securityLog("role_change", "user", {
+    resourceId: (req) => req.params.userId,
+    metadata: (_req, res) => res.locals.userRoleChange,
+  }),
+  updateUserRole,
+);
 router.delete(
   "/users/:userId",
   requirePermission("users", "delete"),

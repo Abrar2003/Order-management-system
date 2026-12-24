@@ -6,9 +6,15 @@ const {
   saveRolePermissions,
 } = require("../services/permission.service");
 const { ROLE_KEYS, normalizeRoleKey } = require("../helpers/permissions");
-const { isStrictAdminRole, isSuperAdminLikeRole } = require("../helpers/userRole");
+const {
+  USER_ROLES,
+  isStrictAdminRole,
+  isSuperAdminLikeRole,
+  normalizeUserRole,
+} = require("../helpers/userRole");
 const User = require("../models/user.model");
 const Brand = require("../models/brand.model");
+const Inspector = require("../models/inspector.model");
 const {
   assertBrandIdsExist,
   assertVendorAccessSelection,
@@ -26,14 +32,31 @@ const getAccountDeletionError = (actor, target) => {
   return "";
 };
 
-const serializeManagedUser = (user, actor) => ({
+const getRoleChangeError = (actor, target, nextRole = target.role) => {
+  if (!isStrictAdminRole(actor.role)) return "Only Admins and Super Admins can change user roles.";
+  if (String(actor._id) === String(target._id)) return "You cannot change your own role.";
+  if (
+    !isSuperAdminLikeRole(actor.role) &&
+    (isSuperAdminLikeRole(target.role) || isSuperAdminLikeRole(nextRole))
+  ) {
+    return "Only a Super Admin can assign or change the Super Admin role.";
+  }
+  return "";
+};
+
+const serializeManagedUserRole = (user, actor) => ({
   _id: String(user._id),
+  role: normalizeRoleKey(user.role),
+  can_delete: !getAccountDeletionError(actor, user),
+  can_edit_role: !getRoleChangeError(actor, user),
+});
+
+const serializeManagedUser = (user, actor) => ({
+  ...serializeManagedUserRole(user, actor),
   name: user.name,
   username: user.username,
   email: user.email,
-  role: normalizeRoleKey(user.role),
   data_access: serializeUserDataAccess(user),
-  can_delete: !getAccountDeletionError(actor, user),
 });
 
 const getPermissions = async (_req, res) => {
@@ -148,6 +171,64 @@ const updateUserDataAccessSettings = async (req, res) => {
   }
 };
 
+const updateUserRole = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    if (!mongoose.isObjectIdOrHexString(userId)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
+    const role = typeof req.body?.role === "string" && normalizeUserRole(req.body.role);
+    if (!USER_ROLES.includes(role)) {
+      return res.status(400).json({ message: "Invalid user role." });
+    }
+
+    const target = await User.findById(userId).select("_id role").lean();
+    if (!target) {
+      return res.status(404).json({ message: "User not found." });
+    }
+    const roleChangeError = getRoleChangeError(req.user, target, role);
+    if (roleChangeError) {
+      return res.status(403).json({ message: roleChangeError });
+    }
+
+    const isQC = role === "QC";
+    let inspectorId = null;
+    if (isQC) {
+      const existingInspector = await Inspector.findOne({ user: target._id })
+        .sort({ createdAt: -1 }).select("_id").lean();
+      // A stable ID lets concurrent promotions reuse the same new inspector record.
+      const inspector = existingInspector || await Inspector.findOneAndUpdate(
+        { _id: target._id },
+        { $setOnInsert: { user: target._id } },
+        { upsert: true, new: true },
+      ).select("_id user").lean();
+      if (!existingInspector && !target._id.equals(inspector.user)) {
+        throw new Error("Inspector ID belongs to another account.");
+      }
+      inspectorId = inspector._id;
+    }
+
+    // Compare the raw stored role before committing, including legacy spellings.
+    const result = await User.collection.updateOne(
+      { _id: target._id, role: target.role ?? null },
+      { $set: { role, isQC, inspector_id: inspectorId, updatedAt: new Date() } },
+    );
+    if (result.matchedCount === 0) {
+      return res.status(409).json({ message: "This account has changed. Refresh and try again." });
+    }
+
+    res.locals.userRoleChange = { previous_role: normalizeRoleKey(target.role), role: normalizeRoleKey(role) };
+    return res.json({
+      success: true,
+      user: serializeManagedUserRole({ ...target, role }, req.user),
+      message: "User role updated.",
+    });
+  } catch (error) {
+    console.error("Update user role error:", error);
+    return res.status(500).json({ message: "Failed to update user role." });
+  }
+};
+
 const deleteUserAccount = async (req, res) => {
   try {
     const { userId } = req.params;
@@ -204,5 +285,6 @@ module.exports = {
   getUserDataAccessSettings,
   resetRolePermissionDefaults,
   updateUserDataAccessSettings,
+  updateUserRole,
   updateRolePermissions,
 };

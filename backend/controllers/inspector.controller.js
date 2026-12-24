@@ -398,7 +398,7 @@ const ensureInspectorRecordsForQcUsers = async ({ search = "" } = {}) => {
     await User.bulkWrite(
       inspectors.map((inspector) => ({
         updateOne: {
-          filter: { _id: inspector.user },
+          filter: { _id: inspector.user, ...QC_USER_FILTER },
           update: {
             $set: {
               inspector_id: inspector._id,

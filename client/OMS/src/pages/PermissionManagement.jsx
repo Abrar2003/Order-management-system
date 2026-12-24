@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../api/axios";
-import { isAdminLikeRole, isViewerRole, ROLE_LABELS } from "../auth/permissions";
+import { isAdminLikeRole, isViewerRole, ROLE_LABELS, USER_ROLE_OPTIONS } from "../auth/permissions";
 import { usePermissions } from "../auth/PermissionContext";
 import {
   filterVendorOptionsByBrandIds,
@@ -16,6 +16,8 @@ const clonePermissions = (permissions = {}) =>
   JSON.parse(JSON.stringify(permissions || {}));
 
 const ALL_VENDOR_TOKEN = "all";
+const getAccountLabel = ({ name, username }) =>
+  name && name !== username ? `${name} (${username})` : username;
 
 const cloneAccess = (access = {}) => ({
   all_brands: Boolean(access?.all_brands ?? true),
@@ -49,7 +51,7 @@ const VIEWER_VIEW_MODULES = new Set([
 ]);
 
 const PermissionManagement = () => {
-  const { hasPermission, isAdmin, refreshPermissions } = usePermissions();
+  const { hasPermission, isAdmin, refreshPermissions, role: currentRole } = usePermissions();
   const [roles, setRoles] = useState([]);
   const [meta, setMeta] = useState({ modules: [], actions: [], locked: {} });
   const [selectedRole, setSelectedRole] = useState("admin");
@@ -64,12 +66,14 @@ const PermissionManagement = () => {
   const [vendorOptions, setVendorOptions] = useState([]);
   const [selectedAccessUserId, setSelectedAccessUserId] = useState("");
   const [accessDraft, setAccessDraft] = useState(cloneAccess());
+  const [roleDraft, setRoleDraft] = useState("");
   const [accessLoading, setAccessLoading] = useState(true);
   const [accessSaving, setAccessSaving] = useState(false);
   const [accessError, setAccessError] = useState("");
   const [accessSuccess, setAccessSuccess] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
-  const accessBusy = accessSaving || deletingUser;
+  const [roleSaving, setRoleSaving] = useState(false);
+  const accessBusy = accessSaving || deletingUser || roleSaving;
 
   const selectedRoleRecord = useMemo(
     () => roles.find((entry) => entry.role === selectedRole) || null,
@@ -83,6 +87,13 @@ const PermissionManagement = () => {
   );
   const canDeleteSelectedUser =
     selectedAccessUser?.can_delete && hasPermission("users", "delete");
+  const canEditSelectedUserRole =
+    selectedAccessUser?.can_edit_role && hasPermission("users", "edit");
+  const selectedUserRole = selectedAccessUser?.role || "";
+  const selectedUserDataAccess = selectedAccessUser?.data_access;
+  const assignableRoles = USER_ROLE_OPTIONS.filter(
+    ({ value }) => value !== "super_admin" || currentRole === "super_admin",
+  );
   const filteredVendorOptions = useMemo(
     () => filterVendorOptionsByBrandIds(
       vendorOptions,
@@ -206,10 +217,14 @@ const PermissionManagement = () => {
   }, [selectedRoleRecord]);
 
   useEffect(() => {
-    if (selectedAccessUser) {
-      setAccessDraft(cloneAccess(selectedAccessUser.data_access));
+    if (selectedUserDataAccess) {
+      setAccessDraft(cloneAccess(selectedUserDataAccess));
     }
-  }, [selectedAccessUser]);
+  }, [selectedUserDataAccess]);
+
+  useEffect(() => {
+    setRoleDraft(selectedUserRole);
+  }, [selectedAccessUserId, selectedUserRole]);
 
   const updateRoleRecord = useCallback((updatedRole) => {
     setRoles((prev) =>
@@ -362,11 +377,37 @@ const PermissionManagement = () => {
     }
   };
 
+  const handleSaveUserRole = async () => {
+    if (!canEditSelectedUserRole || !roleDraft || roleDraft === selectedUserRole || accessBusy) return;
+
+    const accountLabel = getAccountLabel(selectedAccessUser);
+    const roleLabel = ROLE_LABELS[roleDraft];
+    if (!window.confirm(`Change the role for ${accountLabel} to ${roleLabel}?`)) return;
+
+    setRoleSaving(true);
+    setAccessError("");
+    setAccessSuccess("");
+    try {
+      const response = await api.patch(`/permissions/users/${selectedAccessUserId}/role`, {
+        role: roleDraft,
+      });
+      const updatedUser = response.data.user;
+      setAccessUsers((prev) =>
+        prev.map((user) => user._id === updatedUser._id ? { ...user, ...updatedUser } : user),
+      );
+      setAccessSuccess(`Role for ${accountLabel} changed to ${ROLE_LABELS[updatedUser.role]}.`);
+    } catch (saveError) {
+      setAccessError(saveError?.response?.data?.message || "Failed to update the user role.");
+    } finally {
+      setRoleSaving(false);
+    }
+  };
+
   const handleDeleteUser = async () => {
     if (!canDeleteSelectedUser || accessLoading || accessBusy) return;
 
-    const { _id, name, username } = selectedAccessUser;
-    const accountLabel = name && name !== username ? `${name} (${username})` : username;
+    const { _id } = selectedAccessUser;
+    const accountLabel = getAccountLabel(selectedAccessUser);
     if (!window.confirm(`Permanently delete the account for ${accountLabel}?`)) return;
 
     setDeletingUser(true);
@@ -551,7 +592,7 @@ const PermissionManagement = () => {
             <div>
               <h3 className="h5 mb-1">User Data Access</h3>
               <p className="text-secondary mb-0">
-                Assign brand and vendor access for each user.
+                Manage each user's role, brand access, and vendor access.
               </p>
             </div>
             <div className="d-flex flex-wrap gap-2">
@@ -602,8 +643,34 @@ const PermissionManagement = () => {
                     ))}
                   </select>
                 </div>
+                {canEditSelectedUserRole && (
+                  <div className="col-md-6 col-lg-5">
+                    <label htmlFor="rights-user-role" className="form-label">Role</label>
+                    <div className="input-group">
+                      <select
+                        id="rights-user-role"
+                        className="form-select"
+                        value={roleDraft}
+                        onChange={(event) => setRoleDraft(event.target.value)}
+                        disabled={accessBusy}
+                      >
+                        {assignableRoles.map(({ value, label }) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-outline-primary"
+                        onClick={handleSaveUserRole}
+                        disabled={accessBusy || !roleDraft || roleDraft === selectedUserRole}
+                      >
+                        {roleSaving ? "Saving..." : "Save Role"}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {selectedAccessUser && (
-                  <div className="col-md-6 text-secondary small">
+                  <div className="col-md-6 col-lg text-secondary small text-break">
                     {selectedAccessUser.email || selectedAccessUser.username}
                   </div>
                 )}
