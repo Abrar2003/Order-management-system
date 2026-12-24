@@ -35,6 +35,7 @@ const OpenOrders = lazy(() => import("./pages/OpenOrders"));
 const PackedGoods = lazy(() => import("./pages/PackedGoods"));
 const AllPackedGoods = lazy(() => import("./pages/AllPackedGoods"));
 const ShippingPending = lazy(() => import("./pages/ShippingPending"));
+const GoodsReadyToShip = lazy(() => import("./pages/GoodsReadyToShip"));
 const DailyReport = lazy(() => import("./pages/DailyReport"));
 const Shipments = lazy(() => import("./pages/Shipments"));
 const Container = lazy(() => import("./pages/Container"));
@@ -385,6 +386,15 @@ const App = () => {
             element={
               <ProtectedRoute>
                 <ShippingPending />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/goods-ready-to-ship"
+            element={
+              <ProtectedRoute permissionModule="orders">
+                <GoodsReadyToShip />
               </ProtectedRoute>
             }
           />

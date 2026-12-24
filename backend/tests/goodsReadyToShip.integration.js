@@ -1,0 +1,103 @@
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const test = require("node:test");
+const express = require("express");
+const mongoose = require("mongoose");
+const replicaSet = require("./helpers/labelReplicaSet");
+const { signAccessToken } = require("../services/authToken.service");
+const ordersRouter = require("../routers/orders.routes");
+
+test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh QC and HSN data", { timeout: 45000 }, async (t) => {
+  const replica = await replicaSet();
+  t.after(replica.close);
+  process.env.JWT_SECRET = "goods-ready-to-ship-isolated-test";
+  const db = mongoose.connection.db;
+  const id = () => new mongoose.Types.ObjectId();
+  const brand = { _id: id(), name: "Giga" };
+  const vendor = { vendor_id: id(), name: "Vendor A" };
+  const staff = { _id: id(), role: "admin", name: "Shipping Staff", allowed_vendors: ["all"] };
+  const viewer = { _id: id(), role: "viewer", name: "Viewer", allowed_brands: [brand._id], allowed_vendors: [vendor.name] };
+  const order = (po, item, shipment = [], overrides = {}) => ({
+    _id: id(), order_id: po, item: { item_code: item }, brand: brand.name, vendor,
+    quantity: 100, shipment, qc_record: id(), ...overrides,
+  });
+  const first = order("PO-1", "CHAIR", [{ quantity: 30 }]);
+  const second = order("PO-2", "CHAIR");
+  const missing = order("PO-3", "DESK");
+  const exempt = order("PO-4", "VASE");
+  const hidden = order("PO-5", "CHAIR", [], { brand: "Other Brand" });
+  const shipped = order("PO-6", "CHAIR", [{ quantity: 80 }]);
+  const archived = order("PO-7", "CHAIR", [], { archived: true });
+  const orders = [first, second, missing, exempt, hidden, shipped, archived];
+
+  await db.collection("brands").insertOne(brand);
+  await db.collection("users").insertMany([staff, viewer]);
+  await db.collection("orders").insertMany(orders);
+  await db.collection("qcs").insertMany(orders.map((row) => ({ _id: row.qc_record, quantities: { qc_passed: 80 } })));
+  await db.collection("items").insertMany([
+    { code: "CHAIR", hs_code: "940161", brand: brand.name, vendors: [vendor] },
+    { code: "DESK", brand: brand.name, vendors: [vendor] },
+    { code: "VASE", hs_code: "691390", brand: brand.name, vendors: [vendor] },
+  ]);
+
+  const app = express();
+  app.use(express.json());
+  app.use("/orders", ordersRouter);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/orders/goods-ready-to-ship`;
+
+  async function call(user, row, ready, expectedStatus = 200) {
+    const response = await fetch(row ? `${url}/${row.id}` : url, {
+      method: row ? "PATCH" : "GET",
+      headers: { Authorization: `Bearer ${signAccessToken(user)}`, "Content-Type": "application/json" },
+      body: row ? JSON.stringify({ ...row, ready_to_ship: ready }) : undefined,
+    });
+    const body = await response.json();
+    assert.equal(response.status, expectedStatus, JSON.stringify(body));
+    return body.data;
+  }
+
+  const rows = await call(viewer);
+  assert.deepEqual(rows.map((row) => row.order_id).sort(), ["PO-1", "PO-2", "PO-3", "PO-4"]);
+  const [before, otherPo, missingHsn, notRequired] = [first, second, missing, exempt]
+    .map((entry) => rows.find((row) => row.id === String(entry._id)));
+  assert.equal(before.qc_passed_quantity, 80);
+  assert.equal(before.available_quantity, 50);
+  assert.equal(before.eudr_status, "required");
+  assert.equal(missingHsn.eudr_status, "needs_hsn_review");
+  assert.equal(notRequired.eudr_status, "not_required");
+  await call(viewer, before, true, 403);
+  await call(staff, missingHsn, true, 409);
+
+  const confirmed = await call(staff, before, true);
+  assert.equal(confirmed.ready_to_ship, true);
+  assert.equal(confirmed.confirmed_by, staff.name);
+  assert.ok(confirmed.confirmed_at);
+  await call(staff, before, false, 409);
+  const shared = await call(viewer);
+  assert.equal(shared.find((row) => row.id === before.id).ready_to_ship, true);
+  assert.equal(shared.find((row) => row.id === otherPo.id).ready_to_ship, false);
+
+  await db.collection("orders").updateOne({ _id: first._id }, { $push: { shipment: { quantity: 10 } } });
+  const partial = (await call(viewer)).find((row) => row.id === before.id);
+  assert.equal(partial.available_quantity, 40);
+  assert.equal(partial.ready_to_ship, true);
+
+  await db.collection("qcs").updateOne({ _id: first.qc_record }, { $set: { "quantities.qc_passed": 100 } });
+  await call(staff, partial, true, 409);
+  const updated = (await call(viewer)).find((row) => row.id === before.id);
+  assert.equal(updated.available_quantity, 60);
+  assert.equal(updated.ready_to_ship, false);
+  assert.equal(updated.needs_reconfirmation, true);
+  const reconfirmed = await call(staff, updated, true);
+  assert.equal(reconfirmed.ready_to_ship, true);
+
+  await db.collection("items").updateOne({ code: "CHAIR" }, { $unset: { hs_code: "" } });
+  const removedHsn = (await call(viewer)).find((row) => row.id === before.id);
+  assert.equal(removedHsn.ready_to_ship, false);
+  assert.equal(removedHsn.eudr_status, "needs_hsn_review");
+  await call(staff, reconfirmed, true, 409);
+  assert.equal((await call(staff, removedHsn, false)).needs_reconfirmation, false);
+});

@@ -70,12 +70,14 @@ const fetchPackedGoodsOrders = async ({
   user,
   OrderModel = Order,
   maxTimeMS,
+  fields = "order_id item brand vendor status quantity shipment qc_record order_date updatedAt total_po_cbm",
+  qcFields = "quantities request_history last_inspected_date inspection_dates inspection_record",
 } = {}) => {
   const query = OrderModel.find(applyOptionalDataAccessMatch(orderMatch, user))
-    .select("order_id item brand vendor status quantity shipment qc_record order_date updatedAt total_po_cbm")
+    .select(fields)
     .populate({
       path: "qc_record",
-      select: "quantities request_history last_inspected_date inspection_dates inspection_record",
+      select: qcFields,
     })
     .sort({ order_date: -1, updatedAt: -1, order_id: 1 });
   return withMaxTime(query, maxTimeMS).lean();
@@ -86,13 +88,7 @@ const fetchPackedGoodsItems = async ({
   user,
   ItemModel = Item,
   maxTimeMS,
-} = {}) => {
-  if (!itemCodes.length) return [];
-  const query = ItemModel.find(applyOptionalDataAccessMatch(
-    { code: { $in: itemCodes } },
-    user,
-    { brandFields: ["brand", "brand_name", "brands"], vendorFields: ["vendors"] },
-  )).select([
+  fields = [
     "code", "cbm", "inspected_item_sizes", "inspected_item_LBH",
     "inspected_item_top_LBH", "inspected_item_bottom_LBH", "inspected_box_sizes",
     "inspected_box_mode", "inspected_box_LBH", "inspected_box_top_LBH",
@@ -100,7 +96,14 @@ const fetchPackedGoodsItems = async ({
     "pis_item_sizes", "pis_item_LBH", "pis_item_top_LBH", "pis_item_bottom_LBH",
     "pis_box_sizes", "pis_box_mode", "pis_box_LBH", "pis_box_top_LBH",
     "pis_box_bottom_LBH",
-  ].join(" "));
+  ].join(" "),
+} = {}) => {
+  if (!itemCodes.length) return [];
+  const query = ItemModel.find(applyOptionalDataAccessMatch(
+    { code: { $in: itemCodes } },
+    user,
+    { brandFields: ["brand", "brand_name", "brands"], vendorFields: ["vendors"] },
+  )).select(fields);
   return withMaxTime(query, maxTimeMS).lean();
 };
 

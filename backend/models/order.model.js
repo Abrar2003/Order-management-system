@@ -52,6 +52,17 @@ const AuditActorSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const ShippingReadinessSchema = new mongoose.Schema({
+  confirmed: { type: Boolean, required: true },
+  revision: { type: Number, required: true },
+  item_code: String,
+  hs_code: String,
+  passed_quantity: Number,
+  available_quantity: Number,
+  updated_at: { type: Date, required: true },
+  updated_by: { type: AuditActorSchema, required: true },
+}, { _id: false });
+
 const ReferenceDocumentCommentSchema = new mongoose.Schema({
   text: { type: String, required: true, trim: true, maxlength: 2000 },
   author: { type: AuditActorSchema, required: true },
@@ -147,6 +158,7 @@ const Order_Schema = new mongoose.Schema(
     total_po_cbm: { type: Number, default: 0, min: 0 },
     quantity: { type: Number, required: true },
     shipment: { type: [ShipmentEntrySchema], default: [] }, 
+    shipping_readiness: { type: ShippingReadinessSchema, select: false },
     gcal: {
       calendarId: { type: String, default: null },
       eventId: { type: String, default: null },

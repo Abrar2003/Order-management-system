@@ -355,6 +355,7 @@ const Navbar = () => {
       routeMenuItem("all-orders", "All Orders", "/all-orders"),
       routeMenuItem("open-orders", "Open Orders", "/open-orders"),
       routeMenuItem("inspected-orders", "Inspected Orders", "/inspected-orders"),
+      routeMenuItem("goods-ready-to-ship", "Goods Ready to Ship", "/goods-ready-to-ship"),
       routeMenuItem("shipped-orders", "Shipped Orders", "/shipped-orders"),
     ];
   }, [canViewOrderPages, isQcOnlyRole]);

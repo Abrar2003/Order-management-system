@@ -1,6 +1,7 @@
 const express = require("express");
 const upload = require("../config/multer.config");
 const referenceDocuments = require("../controllers/orderReferenceDocuments.controller");
+const goodsReadyToShip = require("../controllers/goodsReadyToShip.controller");
 const authenticate = require("../middlewares/auth.middleware");
 const {
   requireNonViewer,
@@ -172,6 +173,14 @@ router.get(
 // List order's brands and vendors
 router.get("/brands-and-vendors", authenticate, requirePermission("orders", "view"), cacheRoute("options-v2", MEDIUM_CACHE_TTL), getOrderSummary);
 router.get("/shipping-pending", authenticate, requirePermission("orders", "view"), cacheRoute("orders", SHORT_CACHE_TTL), getShippingPending);
+router.get("/goods-ready-to-ship", authenticate, requirePermission("orders", "view"), goodsReadyToShip.list);
+router.patch(
+  "/goods-ready-to-ship/:id",
+  authenticate,
+  requirePermission("orders", "view"),
+  requireShipmentEditAccess(),
+  goodsReadyToShip.update,
+);
 router.get(
   "/shipping-pending/export",
   authenticate,
