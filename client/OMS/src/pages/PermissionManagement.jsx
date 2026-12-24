@@ -49,7 +49,7 @@ const VIEWER_VIEW_MODULES = new Set([
 ]);
 
 const PermissionManagement = () => {
-  const { isAdmin, refreshPermissions } = usePermissions();
+  const { hasPermission, isAdmin, refreshPermissions } = usePermissions();
   const [roles, setRoles] = useState([]);
   const [meta, setMeta] = useState({ modules: [], actions: [], locked: {} });
   const [selectedRole, setSelectedRole] = useState("admin");
@@ -66,6 +66,10 @@ const PermissionManagement = () => {
   const [accessDraft, setAccessDraft] = useState(cloneAccess());
   const [accessLoading, setAccessLoading] = useState(true);
   const [accessSaving, setAccessSaving] = useState(false);
+  const [accessError, setAccessError] = useState("");
+  const [accessSuccess, setAccessSuccess] = useState("");
+  const [deletingUser, setDeletingUser] = useState(false);
+  const accessBusy = accessSaving || deletingUser;
 
   const selectedRoleRecord = useMemo(
     () => roles.find((entry) => entry.role === selectedRole) || null,
@@ -77,6 +81,8 @@ const PermissionManagement = () => {
     () => accessUsers.find((user) => user._id === selectedAccessUserId) || null,
     [accessUsers, selectedAccessUserId],
   );
+  const canDeleteSelectedUser =
+    selectedAccessUser?.can_delete && hasPermission("users", "delete");
   const filteredVendorOptions = useMemo(
     () => filterVendorOptionsByBrandIds(
       vendorOptions,
@@ -156,7 +162,8 @@ const PermissionManagement = () => {
     }
 
     setAccessLoading(true);
-    setError("");
+    setAccessError("");
+    setAccessSuccess("");
     try {
       const response = await api.get("/permissions/users/access");
       const users = response?.data?.users || [];
@@ -174,7 +181,7 @@ const PermissionManagement = () => {
         return "";
       });
     } catch (loadError) {
-      setError(
+      setAccessError(
         loadError?.response?.data?.message ||
           loadError?.message ||
           "Failed to load user data access.",
@@ -315,18 +322,18 @@ const PermissionManagement = () => {
   const handleSaveUserAccess = async () => {
     if (!selectedAccessUserId) return;
 
+    setAccessSuccess("");
     if (!accessDraft.all_brands && accessDraft.allowed_brand_ids.length === 0) {
-      setError("Select at least one brand or keep All brands enabled.");
+      setAccessError("Select at least one brand or keep All brands enabled.");
       return;
     }
     if (!accessDraft.all_vendors && accessDraft.allowed_vendors.length === 0) {
-      setError("Select at least one vendor or keep All vendors enabled.");
+      setAccessError("Select at least one vendor or keep All vendors enabled.");
       return;
     }
 
     setAccessSaving(true);
-    setError("");
-    setSuccess("");
+    setAccessError("");
     try {
       const response = await api.patch(`/permissions/users/${selectedAccessUserId}/access`, {
         all_brands: accessDraft.all_brands,
@@ -343,15 +350,38 @@ const PermissionManagement = () => {
       if (updatedUser?._id) {
         setAccessDraft(cloneAccess(updatedUser.data_access));
       }
-      setSuccess("User data access saved successfully.");
+      setAccessSuccess("User data access saved successfully.");
     } catch (saveError) {
-      setError(
+      setAccessError(
         saveError?.response?.data?.message ||
           saveError?.message ||
           "Failed to save user data access.",
       );
     } finally {
       setAccessSaving(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!canDeleteSelectedUser || accessLoading || accessBusy) return;
+
+    const { _id, name, username } = selectedAccessUser;
+    const accountLabel = name && name !== username ? `${name} (${username})` : username;
+    if (!window.confirm(`Permanently delete the account for ${accountLabel}?`)) return;
+
+    setDeletingUser(true);
+    setAccessError("");
+    setAccessSuccess("");
+    try {
+      await api.delete(`/permissions/users/${_id}`);
+      const remainingUsers = accessUsers.filter((user) => user._id !== _id);
+      setAccessUsers(remainingUsers);
+      setSelectedAccessUserId(remainingUsers[0]?._id || "");
+      setAccessSuccess(`Account for ${accountLabel} deleted.`);
+    } catch (deleteError) {
+      setAccessError(deleteError?.response?.data?.message || "Failed to delete the user account.");
+    } finally {
+      setDeletingUser(false);
     }
   };
 
@@ -382,7 +412,7 @@ const PermissionManagement = () => {
           type="button"
           className="btn btn-outline-secondary"
           onClick={handleRefreshAll}
-          disabled={loading || saving || accessLoading || accessSaving}
+          disabled={loading || saving || accessLoading || accessBusy}
         >
           Refresh
         </button>
@@ -524,15 +554,30 @@ const PermissionManagement = () => {
                 Assign brand and vendor access for each user.
               </p>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleSaveUserAccess}
-              disabled={accessLoading || accessSaving || !selectedAccessUserId}
-            >
-              {accessSaving ? "Saving..." : "Save User Access"}
-            </button>
+            <div className="d-flex flex-wrap gap-2">
+              {canDeleteSelectedUser && (
+                <button
+                  type="button"
+                  className="btn btn-outline-danger"
+                  onClick={handleDeleteUser}
+                  disabled={accessLoading || accessBusy}
+                >
+                  {deletingUser ? "Deleting..." : "Delete Account"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleSaveUserAccess}
+                disabled={accessLoading || accessBusy || !selectedAccessUserId}
+              >
+                {accessSaving ? "Saving..." : "Save User Access"}
+              </button>
+            </div>
           </div>
+
+          {accessError && <div className="alert alert-danger" role="alert">{accessError}</div>}
+          {accessSuccess && <div className="alert alert-success" role="status">{accessSuccess}</div>}
 
           {accessLoading ? (
             <div className="text-center text-secondary py-3">Loading user access...</div>
@@ -542,12 +587,13 @@ const PermissionManagement = () => {
             <>
               <div className="row g-3 align-items-end mb-3">
                 <div className="col-md-6 col-lg-4">
-                  <label className="form-label">User</label>
+                  <label htmlFor="rights-access-user" className="form-label">User</label>
                   <select
+                    id="rights-access-user"
                     className="form-select"
                     value={selectedAccessUserId}
                     onChange={(event) => setSelectedAccessUserId(event.target.value)}
-                    disabled={accessSaving}
+                    disabled={accessBusy}
                   >
                     {accessUsers.map((user) => (
                       <option key={user._id} value={user._id}>
@@ -573,6 +619,7 @@ const PermissionManagement = () => {
                           type="checkbox"
                           className="form-check-input"
                           checked={accessDraft.all_brands}
+                          disabled={accessBusy}
                           onChange={(event) =>
                             setAccessDraft((prev) => ({
                               ...prev,
@@ -599,7 +646,7 @@ const PermissionManagement = () => {
                                 accessDraft.all_brands ||
                                 accessDraft.allowed_brand_ids.includes(String(brand._id))
                               }
-                              disabled={accessDraft.all_brands || accessSaving}
+                              disabled={accessDraft.all_brands || accessBusy}
                               onChange={() => toggleBrandAccess(String(brand._id))}
                             />
                             <span className="form-check-label">{brand.name}</span>
@@ -619,6 +666,7 @@ const PermissionManagement = () => {
                           type="checkbox"
                           className="form-check-input"
                           checked={accessDraft.all_vendors}
+                          disabled={accessBusy}
                           onChange={(event) =>
                             setAccessDraft((prev) => ({
                               ...prev,
@@ -647,7 +695,7 @@ const PermissionManagement = () => {
                                 accessDraft.all_vendors ||
                                 accessDraft.allowed_vendors.includes(vendor.name)
                               }
-                              disabled={accessDraft.all_vendors || accessSaving}
+                              disabled={accessDraft.all_vendors || accessBusy}
                               onChange={() => toggleVendorAccess(vendor.name)}
                             />
                             <span className="form-check-label">{vendor.name}</span>

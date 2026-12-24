@@ -1,7 +1,12 @@
 const bcrypt = require("bcryptjs");
 const User = require("../models/user.model");
 const Inspector = require("../models/inspector.model");
-const { USER_ROLES, normalizeUserRole } = require("../helpers/userRole");
+const {
+  USER_ROLES,
+  isStrictAdminRole,
+  isSuperAdminLikeRole,
+  normalizeUserRole,
+} = require("../helpers/userRole");
 const {
   assertBrandIdsExist,
   assertVendorAccessSelection,
@@ -46,6 +51,13 @@ exports.createUser = async (req, res) => {
 
     if (!ALLOWED_ROLES.has(role)) {
       return res.status(400).json({ message: "Invalid role" });
+    }
+
+    if (isSuperAdminLikeRole(role) && !isSuperAdminLikeRole(req.user?.role)) {
+      return res.status(403).json({ message: "Only a Super Admin can create a Super Admin account." });
+    }
+    if (role === "admin" && !isStrictAdminRole(req.user?.role)) {
+      return res.status(403).json({ message: "Only an Admin or Super Admin can create an Admin account." });
     }
 
     const existingUser = await User.findOne({

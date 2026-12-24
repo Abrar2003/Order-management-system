@@ -70,6 +70,9 @@ const normalizeUserRoleKey = (value) =>
 const isSuperAdminLikeRole = (value) =>
   SUPER_ADMIN_LIKE_ROLE_KEYS.includes(normalizeUserRoleKey(value));
 
+const isStrictAdminRole = (value) =>
+  ["admin", "super_admin"].includes(normalizeUserRoleKey(value));
+
 const isAdminLikeRole = (value) =>
   ADMIN_LIKE_ROLE_KEYS.includes(normalizeUserRoleKey(value));
 
@@ -83,6 +86,7 @@ module.exports = {
   USER_ROLES,
   isAdminLikeRole,
   isManagerLikeRole,
+  isStrictAdminRole,
   isSuperAdminLikeRole,
   normalizeUserRole,
   normalizeUserRoleKey,

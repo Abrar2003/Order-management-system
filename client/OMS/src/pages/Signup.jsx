@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import api from "../api/axios";
-import { USER_ROLE_OPTIONS } from "../auth/permissions";
+import { isStrictAdminRole, USER_ROLE_OPTIONS } from "../auth/permissions";
 import Navbar from "../components/Navbar";
 import { usePermissions } from "../auth/PermissionContext";
 import { filterVendorOptionsByBrandIds } from "../utils/optionText";
@@ -10,10 +10,14 @@ import "../App.css";
 const ALL_VENDOR_TOKEN = "all";
 
 const Signup = () => {
-  const { hasPermission } = usePermissions();
+  const { hasPermission, role: currentRole } = usePermissions();
   const canCreateUsers = hasPermission("users", "create");
   const navigate = useNavigate();
-  const roles = useMemo(() => USER_ROLE_OPTIONS, []);
+  const roles = USER_ROLE_OPTIONS.filter(({ value }) => {
+    if (value === "super_admin") return currentRole === "super_admin";
+    if (value === "admin") return isStrictAdminRole(currentRole);
+    return true;
+  });
 
   const [form, setForm] = useState({
     username: "",
