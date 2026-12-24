@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const bcrypt = require("bcryptjs");
 const express = require("express");
 const mongoose = require("mongoose");
 const User = require("../models/user.model");
@@ -35,6 +36,7 @@ test("account management enforces the signed-in user's role", async (t) => {
   const inspectors = new Map();
   let adminDeleteEnabled = true;
   let adminEditEnabled = true;
+  let adminManageEnabled = true;
   let promoteBeforeDelete = false;
   let promoteBeforeRoleUpdate = false;
 
@@ -50,10 +52,13 @@ test("account management enforces the signed-in user's role", async (t) => {
     const deleted = account?.role === role && users.delete(id);
     return { deletedCount: Number(deleted) };
   });
-  t.mock.method(User.collection, "updateOne", async ({ _id, role }, { $set }) => {
-    const account = users.get(String(_id));
+  t.mock.method(User.collection, "updateOne", async (filter, { $set }) => {
+    const account = users.get(String(filter._id));
     if (promoteBeforeRoleUpdate) account.role = "super admin";
-    if (account?.role !== role) return { matchedCount: 0 };
+    if (
+      !account || account.role !== filter.role ||
+      (Object.hasOwn(filter, "password") && account.password !== filter.password)
+    ) return { matchedCount: 0 };
     Object.assign(account, $set);
     return { matchedCount: 1 };
   });
@@ -66,13 +71,16 @@ test("account management enforces the signed-in user's role", async (t) => {
     return query(inspector);
   });
   t.mock.method(RolePermission, "findOne", ({ role }) => query(
-    role === "admin" ? { permissions: { users: { delete: adminDeleteEnabled, edit: adminEditEnabled } } } : null,
+    role === "admin" ? {
+      permissions: { users: { delete: adminDeleteEnabled, edit: adminEditEnabled, manage: adminManageEnabled } },
+    } : null,
   ));
   t.mock.method(securityMonitoring, "logSecurityActivity", async () => {});
 
   const app = express();
   app.use(express.json());
   app.use("/permissions", require("../routers/permissions.routes"));
+  app.use("/auth", require("../routers/auth.routes"));
   app.use("/users", require("../routers/user.routes"));
   const server = app.listen(0, "127.0.0.1");
   t.after(() => server.close());
@@ -139,6 +147,49 @@ test("account management enforces the signed-in user's role", async (t) => {
     assert.equal(storedUser.role, "super admin");
     promoteBeforeRoleUpdate = false;
     assert.equal(await changeStatus(superAdmin, user._id, "user"), 200);
+  });
+
+  await t.test("password resets protect Super Admins and persist only a bcrypt hash", async () => {
+    const previousPassword = "fixture-original";
+    const newPassword = "fixture-replacement";
+    const originalHash = await bcrypt.hash(previousPassword, 4);
+    for (const account of users.values()) account.password = originalHash;
+    const reset = (actor, target, password = newPassword, confirmation = password) =>
+      request(actor, "PATCH", "/auth/force-change-password", {
+        user_id: target._id,
+        new_password: password,
+        confirm_password: confirmation,
+      });
+
+    assert.equal((await reset(null, user)).status, 401);
+    assert.equal((await reset(user, otherAdmin)).status, 403);
+    assert.equal((await reset(manager, otherAdmin)).status, 403);
+    assert.equal((await reset(admin, admin)).status, 403);
+    assert.equal((await reset(superAdmin, superAdmin)).status, 403);
+    assert.equal((await reset(admin, otherSuperAdmin)).status, 403);
+    assert.equal((await reset(admin, user, newPassword, "mismatch")).status, 400);
+    assert.equal((await reset(admin, user, previousPassword)).status, 400);
+    assert.equal((await reset(admin, user, ` ${newPassword}`)).status, 400);
+    assert.equal((await reset(admin, user, "é".repeat(37))).status, 400);
+
+    adminManageEnabled = false;
+    assert.equal((await reset(admin, user)).status, 403);
+    adminManageEnabled = true;
+    assert.equal((await reset(admin, user)).status, 200);
+    const adminReset = await reset(admin, otherAdmin);
+    assert.equal(adminReset.status, 200);
+    assert.equal(Object.hasOwn(adminReset.body.data, "password"), false);
+    assert.equal((await reset(superAdmin, otherSuperAdmin)).status, 200);
+    const storedHash = users.get(String(otherSuperAdmin._id)).password;
+    assert.equal(await bcrypt.compare(newPassword, storedHash), true);
+    assert.equal(await bcrypt.compare(previousPassword, storedHash), false);
+
+    promoteBeforeRoleUpdate = true;
+    assert.equal((await reset(admin, user, "fixture-second-replacement")).status, 409);
+    assert.equal(await bcrypt.compare(newPassword, users.get(String(user._id)).password), true);
+    promoteBeforeRoleUpdate = false;
+    assert.equal((await reset(admin, user)).status, 403);
+    users.get(String(user._id)).role = "user";
   });
 
   assert.equal(await remove(null, otherAdmin._id), 401);

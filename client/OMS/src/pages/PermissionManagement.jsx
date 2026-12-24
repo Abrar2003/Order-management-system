@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../api/axios";
 import { isAdminLikeRole, isViewerRole, ROLE_LABELS, USER_ROLE_OPTIONS } from "../auth/permissions";
 import { usePermissions } from "../auth/PermissionContext";
+import ChangePasswordModal from "../components/ChangePasswordModal";
 import {
   filterVendorOptionsByBrandIds,
   getOptionText,
@@ -73,7 +74,8 @@ const PermissionManagement = () => {
   const [accessSuccess, setAccessSuccess] = useState("");
   const [deletingUser, setDeletingUser] = useState(false);
   const [roleSaving, setRoleSaving] = useState(false);
-  const accessBusy = accessSaving || deletingUser || roleSaving;
+  const [passwordResetTarget, setPasswordResetTarget] = useState(null);
+  const accessBusy = accessSaving || deletingUser || roleSaving || Boolean(passwordResetTarget);
 
   const selectedRoleRecord = useMemo(
     () => roles.find((entry) => entry.role === selectedRole) || null,
@@ -89,6 +91,8 @@ const PermissionManagement = () => {
     selectedAccessUser?.can_delete && hasPermission("users", "delete");
   const canEditSelectedUserRole =
     selectedAccessUser?.can_edit_role && hasPermission("users", "edit");
+  const canResetSelectedUserPassword =
+    selectedAccessUser?.can_reset_password && hasPermission("users", "manage");
   const selectedUserRole = selectedAccessUser?.role || "";
   const selectedUserDataAccess = selectedAccessUser?.data_access;
   const assignableRoles = USER_ROLE_OPTIONS.filter(
@@ -596,6 +600,23 @@ const PermissionManagement = () => {
               </p>
             </div>
             <div className="d-flex flex-wrap gap-2">
+              {canResetSelectedUserPassword && (
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  disabled={accessLoading || accessBusy}
+                  onClick={() => {
+                    setAccessError("");
+                    setAccessSuccess("");
+                    setPasswordResetTarget({
+                      id: selectedAccessUser._id,
+                      label: getAccountLabel(selectedAccessUser),
+                    });
+                  }}
+                >
+                  Reset Password
+                </button>
+              )}
               {canDeleteSelectedUser && (
                 <button
                   type="button"
@@ -777,6 +798,16 @@ const PermissionManagement = () => {
           )}
         </div>
       </div>
+      {passwordResetTarget && (
+        <ChangePasswordModal
+          resetTarget={passwordResetTarget}
+          onClose={() => setPasswordResetTarget(null)}
+          onSuccess={() => {
+            setAccessSuccess(`Password reset for ${passwordResetTarget.label}.`);
+            setPasswordResetTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 };

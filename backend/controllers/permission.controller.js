@@ -8,6 +8,7 @@ const {
 const { ROLE_KEYS, normalizeRoleKey } = require("../helpers/permissions");
 const {
   USER_ROLES,
+  getAdminPasswordResetError,
   isStrictAdminRole,
   isSuperAdminLikeRole,
   normalizeUserRole,
@@ -49,6 +50,7 @@ const serializeManagedUserRole = (user, actor) => ({
   role: normalizeRoleKey(user.role),
   can_delete: !getAccountDeletionError(actor, user),
   can_edit_role: !getRoleChangeError(actor, user),
+  can_reset_password: !getAdminPasswordResetError(actor, user),
 });
 
 const serializeManagedUser = (user, actor) => ({

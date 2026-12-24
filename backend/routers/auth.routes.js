@@ -13,6 +13,7 @@ const {
 const auth = require("../middlewares/auth.middleware");
 const { requirePermission } = require("../middlewares/permission.middleware");
 const createRateLimiter = require("../middlewares/rateLimit.middleware");
+const { securityLog } = require("../middlewares/securityActivityLogger");
 
 const router = express.Router();
 const authRateLimit = createRateLimiter({
@@ -34,6 +35,7 @@ router.patch(
   authRateLimit,
   auth,
   requirePermission("users", "manage"),
+  securityLog("password_reset", "user", { resourceId: (_req, res) => res.locals.passwordResetUserId }),
   forceChangeUserPassword,
 );
 router.get(

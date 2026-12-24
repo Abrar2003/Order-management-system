@@ -14,7 +14,9 @@ const {
   REFRESH_COOKIE_NAME,
 } = require("../services/authToken.service");
 const {
+  getAdminPasswordResetError,
   isAdminLikeRole,
+  isStrictAdminRole,
   normalizeUserRole,
 } = require("../helpers/userRole");
 const {
@@ -625,10 +627,13 @@ const changePassword = async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await User.updateOne(
-      { _id: user._id },
+    const result = await User.updateOne(
+      { _id: user._id, password: user.password },
       { $set: { password: hashedPassword } },
     );
+    if (result.matchedCount === 0) {
+      return res.status(409).json({ message: "The password has changed. Try again with the current password." });
+    }
 
     return res.status(200).json({ message: "Password updated successfully" });
   } catch (err) {
@@ -639,21 +644,21 @@ const changePassword = async (req, res) => {
 
 /**
  * PATCH /auth/force-change-password
- * Force change password of another user (except admin targets).
+ * Reset a password using the account role hierarchy.
  */
 const forceChangeUserPassword = async (req, res) => {
   try {
     const targetUserId = String(
       req.body?.user_id ?? req.body?.userId ?? "",
     ).trim();
-    const newPassword = String(
-      req.body?.new_password ?? req.body?.newPassword ?? "",
-    );
-    const confirmPassword = String(
-      req.body?.confirm_password ?? req.body?.confirmPassword ?? "",
-    );
+    const newPassword = req.body?.new_password ?? req.body?.newPassword;
+    const confirmPassword = req.body?.confirm_password ?? req.body?.confirmPassword;
 
-    if (!targetUserId || !newPassword || !confirmPassword) {
+    if (
+      !targetUserId ||
+      typeof newPassword !== "string" || !newPassword ||
+      typeof confirmPassword !== "string" || !confirmPassword
+    ) {
       return res.status(400).json({
         message: "user_id, new_password, and confirm_password are required",
       });
@@ -672,16 +677,23 @@ const forceChangeUserPassword = async (req, res) => {
         message: "New password must be at least 6 characters",
       });
     }
+    if (newPassword !== newPassword.trim()) {
+      return res.status(400).json({ message: "New password must not start or end with whitespace" });
+    }
+    if (bcrypt.truncates(newPassword)) {
+      return res.status(400).json({ message: "New password must be at most 72 bytes" });
+    }
 
-    const targetUser = await User.findById(targetUserId).select("password role name email");
+    const targetUser = await User.findById(targetUserId).select("password role name email").lean();
     if (!targetUser) {
       return res.status(404).json({ message: "Target user not found" });
     }
 
-    if (isAdminLikeRole(targetUser.role)) {
-      return res.status(403).json({
-        message: "Admin passwords cannot be force changed by this route",
-      });
+    if (isStrictAdminRole(req.user.role)) {
+      const resetError = getAdminPasswordResetError(req.user, targetUser);
+      if (resetError) return res.status(403).json({ message: resetError });
+    } else if (isAdminLikeRole(targetUser.role)) {
+      return res.status(403).json({ message: "Admin passwords cannot be force changed by this route" });
     }
 
     const isSameAsOldPassword = await bcrypt.compare(newPassword, targetUser.password);
@@ -692,11 +704,16 @@ const forceChangeUserPassword = async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await User.updateOne(
-      { _id: targetUser._id },
-      { $set: { password: hashedPassword } },
+    // Match the stored role and password so a concurrent promotion or password change takes precedence.
+    const result = await User.collection.updateOne(
+      { _id: targetUser._id, role: targetUser.role ?? null, password: targetUser.password },
+      { $set: { password: hashedPassword, updatedAt: new Date() } },
     );
+    if (result.matchedCount === 0) {
+      return res.status(409).json({ message: "This account has changed. Refresh and try again." });
+    }
 
+    res.locals.passwordResetUserId = String(targetUser._id);
     return res.status(200).json({
       message: "Password force changed successfully",
       data: {

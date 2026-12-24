@@ -56,6 +56,15 @@ export const changePassword = async (payload) => {
   return res.data;
 };
 
+export const resetUserPassword = async (userId, { new_password, confirm_password }) => {
+  const res = await api.patch("/auth/force-change-password", {
+    user_id: userId,
+    new_password,
+    confirm_password,
+  });
+  return res.data;
+};
+
 export const getToken = () => null;
 
 export const isTokenExpired = () => false;

@@ -73,6 +73,15 @@ const isSuperAdminLikeRole = (value) =>
 const isStrictAdminRole = (value) =>
   ["admin", "super_admin"].includes(normalizeUserRoleKey(value));
 
+const getAdminPasswordResetError = (actor, target) => {
+  if (!isStrictAdminRole(actor.role)) return "Password resets in Rights Management require an Admin or Super Admin.";
+  if (String(actor._id) === String(target._id)) return "Use Change Password to update your own password.";
+  if (isSuperAdminLikeRole(target.role) && !isSuperAdminLikeRole(actor.role)) {
+    return "Only a Super Admin can reset another Super Admin's password.";
+  }
+  return "";
+};
+
 const isAdminLikeRole = (value) =>
   ADMIN_LIKE_ROLE_KEYS.includes(normalizeUserRoleKey(value));
 
@@ -84,6 +93,7 @@ module.exports = {
   MANAGER_LIKE_ROLE_KEYS,
   SUPER_ADMIN_LIKE_ROLE_KEYS,
   USER_ROLES,
+  getAdminPasswordResetError,
   isAdminLikeRole,
   isManagerLikeRole,
   isStrictAdminRole,
