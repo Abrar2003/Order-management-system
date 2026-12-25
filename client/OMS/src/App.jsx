@@ -21,6 +21,7 @@ const BrandScopeChoice = lazy(() => import("./pages/BrandScopeChoice"));
 const Home = lazy(() => import("./pages/Home"));
 const Orders = lazy(() => import("./pages/Orders"));
 const QCPage = lazy(() => import("./pages/QcPage"));
+const AlignInspectors = lazy(() => import("./pages/AlignInspectors"));
 const loadQcDetails = () => import("./pages/QcDetails");
 const QcDetails = lazy(loadQcDetails);
 if (/^\/qc\/[^/]+\/?$/.test(globalThis.window?.location?.pathname || "")) {
@@ -758,6 +759,15 @@ const App = () => {
             element={
               <ProtectedRoute>
                 <QCPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/align-inspectors"
+            element={
+              <ProtectedRoute permissionModule="qc" permissionAction="assign" allowViewer={false}>
+                <AlignInspectors />
               </ProtectedRoute>
             }
           />

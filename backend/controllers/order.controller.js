@@ -107,6 +107,7 @@ const {
   uploadBuffer,
 } = require("../services/wasabiStorage.service");
 const {
+  buildVendorCountryMatch,
   buildVendorFilter,
   buildVendorNameMap,
   buildVendorsArrayFilter,
@@ -665,35 +666,6 @@ const buildOrderListMatch = ({
   }
 
   return applyDataAccessMatch(match, user);
-};
-
-const buildOrderCountryMatch = async (value) => {
-  const country = normalizeFilterValue(value);
-  if (!country) return {};
-
-  const countryPattern = new RegExp(`^\\s*${escapeRegex(country)}\\s*$`, "i");
-  const snapshotMatch = { "vendor.country": countryPattern };
-  const vendors = await Vendor.find({ country: countryPattern, deleted_at: null })
-    .select("_id name")
-    .lean();
-  if (!vendors.length) return snapshotMatch;
-
-  const vendorNames = vendors.map(getVendorName).filter(Boolean)
-    .map((name) => new RegExp(`^\\s*${escapeRegex(name)}\\s*$`, "i"));
-
-  return {
-    $or: [
-      snapshotMatch,
-      {
-        "vendor.country": { $in: [null, /^\s*$/] },
-        $or: [
-          { "vendor.vendor_id": { $in: vendors.map((vendor) => vendor._id) } },
-          { "vendor.vendor_id": null, "vendor.name": { $in: vendorNames } },
-          { vendor: { $in: vendorNames } },
-        ],
-      },
-    ],
-  };
 };
 
 const buildShipmentMatch = ({
@@ -3328,7 +3300,7 @@ const buildPoBucketDataset = async ({
   exportOrderIds = null,
 } = {}) => {
   const selectedBucket = normalizePoBucket(poBucket);
-  const countryMatch = await buildOrderCountryMatch(country);
+  const countryMatch = await buildVendorCountryMatch(country);
   const matchStage = buildOrderListMatch({
     brand,
     vendor,
@@ -7630,7 +7602,7 @@ exports.getEtdCalendarOrders = async (req, res) => {
         includeStatus: false,
         user: req.user,
       }),
-      await buildOrderCountryMatch(req.query?.country),
+      await buildVendorCountryMatch(req.query?.country),
     );
     const candidateRows = await Order.find(
       combineMongoMatches(baseMatch, buildEffectiveEtdCalendarMatch(range)),

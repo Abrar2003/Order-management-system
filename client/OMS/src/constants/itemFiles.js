@@ -251,6 +251,28 @@ export const hasStoredItemFile = (file = {}) =>
         ).trim(),
       );
 
+export const getStoredItemFileKey = (file = {}) =>
+  Array.isArray(file)
+    ? getStoredItemFileKey(file.find((entry) => hasStoredItemFile(entry)) || {})
+    : String(file?.key || file?.public_id || file?.link || file?.url || "").trim();
+
+export const getItemFileApprovalInfo = (item = {}, option = {}) => {
+  const resolvedOption =
+    typeof option === "string" ? getItemFileOption(option) : option;
+  const fileType = String(resolvedOption?.value || "").trim().toLowerCase();
+  const storedFile = resolvedOption ? getPrimaryStoredItemFile(item, resolvedOption) : null;
+  const currentKey = getStoredItemFileKey(storedFile);
+  const approval = fileType ? item?.file_approvals?.[fileType] || null : null;
+  const approvedKey = String(approval?.file_key || "").trim();
+  const isApproved = Boolean(currentKey) && currentKey === approvedKey;
+
+  return {
+    isApproved,
+    approvedByName: isApproved ? String(approval?.approved_by?.name || "").trim() : "",
+    approvedAt: isApproved ? approval?.approved_at || null : null,
+  };
+};
+
 export const getStoredItemFileUrl = (file = {}) =>
   Array.isArray(file)
     ? getStoredItemFileUrl(file.find((entry) => hasStoredItemFile(entry)) || {})

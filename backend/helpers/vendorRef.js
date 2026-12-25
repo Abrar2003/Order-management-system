@@ -129,10 +129,41 @@ const coerceVendorArrayForSchema = (value) => {
     .filter(Boolean);
 };
 
+const escapeVendorRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const buildVendorNameRegex = (vendorName = "") => {
   const normalized = normalizeText(vendorName);
   if (!normalized) return null;
-  return new RegExp(`^${normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  return new RegExp(`^${escapeVendorRegex(normalized)}$`, "i");
+};
+
+const buildVendorCountryMatch = async (value) => {
+  const country = normalizeText(value);
+  if (!country || ["all", "undefined", "null"].includes(country.toLowerCase())) return {};
+
+  const countryPattern = new RegExp(`^\\s*${escapeVendorRegex(country)}\\s*$`, "i");
+  const snapshotMatch = { "vendor.country": countryPattern };
+  const vendors = await getVendorModel().find({ country: countryPattern, deleted_at: null })
+    .select("_id name")
+    .lean();
+  if (!vendors.length) return snapshotMatch;
+
+  const vendorNames = vendors.map(getVendorName).filter(Boolean)
+    .map((name) => new RegExp(`^\\s*${escapeVendorRegex(name)}\\s*$`, "i"));
+
+  return {
+    $or: [
+      snapshotMatch,
+      {
+        "vendor.country": { $in: [null, /^\s*$/] },
+        $or: [
+          { "vendor.vendor_id": { $in: vendors.map((vendor) => vendor._id) } },
+          { "vendor.vendor_id": null, "vendor.name": { $in: vendorNames } },
+          { vendor: { $in: vendorNames } },
+        ],
+      },
+    ],
+  };
 };
 
 const buildVendorNameMap = (vendorDocs = []) => {
@@ -352,6 +383,7 @@ const resolveDocumentVendorFields = async (doc, config = {}) => {
 module.exports = {
   buildEmbeddedVendor,
   buildVendorAccessCondition,
+  buildVendorCountryMatch,
   buildVendorFilter,
   coerceVendorArrayForSchema,
   coerceVendorValueForSchema,

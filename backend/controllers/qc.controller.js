@@ -37,7 +37,7 @@ const {
 const {
   resolveShipmentRowCbm,
 } = require("../services/shipmentCbmAllocation.service");
-const { applyDataAccessMatch } = require("../services/userDataAccess.service");
+const { applyDataAccessMatch, combineMongoMatches } = require("../services/userDataAccess.service");
 const {
   getSignedObjectUrl,
   isConfigured: isWasabiConfigured,
@@ -141,7 +141,9 @@ const {
 } = require("../services/inspectorLabelCache.service");
 const { appendItemUpdateHistory } = require("../helpers/itemUpdateHistory");
 const {
+  buildVendorCountryMatch,
   buildVendorFilter,
+  getVendorName,
   normalizeVendorDisplayList,
   normalizeVendorText,
 } = require("../helpers/vendorRef");
@@ -3405,6 +3407,14 @@ const buildFirstInspectionAlignmentPolicy = ({
   };
 };
 
+const buildAlignmentItemPattern = (itemCode) =>
+  new RegExp(`^\\s*${escapeRegex(itemCode)}\\s*$`, "i");
+
+const findAlignmentInspectors = () => User.find({ role: "QC" })
+  .select("_id name role email")
+  .sort({ name: 1 })
+  .lean();
+
 const getFirstInspectionAlignmentPolicy = async (itemCode = "") => {
   const normalizedItemCode = normalizeText(itemCode);
   if (!normalizedItemCode) {
@@ -3413,16 +3423,10 @@ const getFirstInspectionAlignmentPolicy = async (itemCode = "") => {
 
   const [passedQc, qcUsers] = await Promise.all([
     QC.exists({
-      "item.item_code": {
-        $regex: `^\\s*${escapeRegex(normalizedItemCode)}\\s*$`,
-        $options: "i",
-      },
+      "item.item_code": buildAlignmentItemPattern(normalizedItemCode),
       "quantities.qc_passed": { $gt: 0 },
     }),
-    User.find({ role: "QC" })
-      .select("_id name role email")
-      .sort({ name: 1 })
-      .lean(),
+    findAlignmentInspectors(),
   ]);
 
   return buildFirstInspectionAlignmentPolicy({
@@ -4350,6 +4354,111 @@ exports.getQcAlignmentOptions = async (req, res) => {
   }
 };
 
+exports.getQcAlignmentOrders = async (req, res) => {
+  try {
+    const pageInput = Number(req.query.page);
+    const page = Number.isSafeInteger(pageInput) && pageInput > 0 ? pageInput : 1;
+    const limit = 20;
+    const vendor = normalizeText(req.query.vendor);
+    const po = normalizeText(req.query.order);
+    const item = normalizeText(req.query.item);
+    const itemPattern = item ? new RegExp(escapeRegex(item), "i") : null;
+    const countryMatch = await buildVendorCountryMatch(req.query.country);
+    const baseMatch = applyDataAccessMatch(combineMongoMatches(countryMatch, {
+      archived: { $ne: true },
+      status: { $nin: CLOSED_ORDER_STATUSES },
+      quantity: { $gt: 0 },
+      "item.item_code": /\S/,
+      $expr: { $lt: [{ $sum: "$shipment.quantity" }, "$quantity"] },
+    }), req.user);
+    const lineMatch = combineMongoMatches(
+      baseMatch,
+      buildVendorFilter({ vendorName: vendor }),
+      po ? { order_id: new RegExp(escapeRegex(po), "i") } : {},
+      itemPattern ? { $or: [{ "item.item_code": itemPattern }, { "item.description": itemPattern }] } : {},
+    );
+    const qcFields = { "quantities.qc_passed": 1, request_type: 1 };
+
+    const [[results], vendorGroups] = await Promise.all([
+      Order.aggregate([
+        { $match: lineMatch },
+        { $project: { order_id: 1, item: 1, vendor: 1, brand: 1, quantity: 1, order_date: 1, qc_record: 1 } },
+        { $lookup: {
+          from: QC.collection.name,
+          localField: "qc_record",
+          foreignField: "_id",
+          pipeline: [{ $project: qcFields }],
+          as: "linked_qc",
+        } },
+        { $lookup: {
+          from: QC.collection.name,
+          localField: "_id",
+          foreignField: "order",
+          let: { needsFallback: { $eq: [{ $size: "$linked_qc" }, 0] } },
+          pipeline: [
+            { $match: { $expr: "$$needsFallback" } },
+            { $sort: { updatedAt: -1, _id: -1 } },
+            { $limit: 1 },
+            { $project: qcFields },
+          ],
+          as: "fallback_qc",
+        } },
+        { $set: { qc: { $first: { $concatArrays: ["$linked_qc", "$fallback_qc"] } } } },
+        { $set: { open_quantity: {
+          $subtract: ["$quantity", { $max: [0, "$qc.quantities.qc_passed"] }],
+        } } },
+        { $match: { open_quantity: { $gt: 0 } } },
+        { $facet: {
+          rows: [
+            { $sort: { order_date: -1, order_id: 1, _id: 1 } },
+            { $skip: (page - 1) * limit },
+            { $limit: limit },
+            { $project: { linked_qc: 0, fallback_qc: 0, qc_record: 0, order_date: 0 } },
+          ],
+          total: [{ $count: "count" }],
+        } },
+      ]),
+      Order.aggregate([
+        { $match: baseMatch },
+        { $group: { _id: "$vendor" } },
+      ]),
+    ]);
+    const { rows = [], total = [] } = results || {};
+    const itemKeys = [...new Set(rows.map((row) => normalizeText(row.item.item_code).toLowerCase()))];
+    const [passedCodes, qcUsers] = itemKeys.length ? await Promise.all([
+      QC.distinct("item.item_code", {
+        "item.item_code": { $in: itemKeys.map(buildAlignmentItemPattern) },
+        "quantities.qc_passed": { $gt: 0 },
+      }),
+      findAlignmentInspectors(),
+    ]) : [[], []];
+    const passedItemKeys = new Set(passedCodes.map((code) => normalizeText(code).toLowerCase()));
+    const firstInspectionPolicy = buildFirstInspectionAlignmentPolicy({
+      qcUsers,
+      allowedUserIds: process.env.first_inspection_allowed_users,
+    });
+    const totalRecords = total[0]?.count || 0;
+
+    res.set("Cache-Control", "private, no-store");
+    return res.json({
+      data: rows.map(({ qc, ...row }) => ({
+        ...row,
+        vendor: getVendorName(row.vendor),
+        request_type: qc?.request_type,
+        first_inspection: !passedItemKeys.has(normalizeText(row.item.item_code).toLowerCase()),
+      })),
+      vendors: normalizeVendorDisplayList(vendorGroups.map((group) => group._id)),
+      inspectors: qcUsers.map(({ _id, name }) => ({ _id, name })),
+      first_inspection_inspectors: firstInspectionPolicy.inspectors.map(({ _id }) => _id),
+      first_inspection_message: firstInspectionPolicy.message,
+      pagination: { page, limit, totalRecords, totalPages: Math.max(1, Math.ceil(totalRecords / limit)) },
+    });
+  } catch (error) {
+    console.error("QC Alignment Orders Error:", error);
+    return res.status(500).json({ message: "Could not load PO lines for inspector alignment." });
+  }
+};
+
 exports.getQCList = async (req, res) => {
   try {
     const {
@@ -5030,7 +5139,7 @@ exports.alignQC = async (req, res) => {
       "item.item_code": item.item_code,
     });
     const orderRecord = await Order.findOne(
-      applyDataAccessMatch({ _id: order }, req.user),
+      applyDataAccessMatch({ _id: order, archived: { $ne: true } }, req.user),
     );
     if (!orderRecord) {
       return res.status(404).json({ message: "Order not found" });

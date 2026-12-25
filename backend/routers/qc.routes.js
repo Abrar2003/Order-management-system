@@ -50,6 +50,13 @@ router.get(
 );
 
 router.get(
+  "/alignment-orders",
+  auth,
+  requirePermission("qc", "assign"),
+  qcController.getQcAlignmentOrders,
+);
+
+router.get(
   "/alignment-options",
   auth,
   requirePermission("qc", "assign"),

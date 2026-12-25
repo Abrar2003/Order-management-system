@@ -13,6 +13,7 @@ import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
 import {
   buildItemFileUploadRequest,
   DEFAULT_ITEM_FILE_TYPE,
+  getItemFileApprovalInfo,
   getItemFileValues,
   getItemFileOption,
   getPrimaryStoredItemFile,
@@ -28,6 +29,7 @@ import {
   sortClientRows,
 } from "../utils/clientSort";
 import { formatCbm } from "../utils/cbm";
+import { formatDateDDMMYYYY } from "../utils/date";
 import { areSearchParamsEquivalent } from "../utils/searchParams";
 import "../App.css";
 
@@ -1116,6 +1118,14 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
                         const storedFile = storedFiles[0] || null;
                         const hasFile = storedFiles.length > 0;
                         const canUploadThisFile = canUploadActiveFile && isItemFileOptionAvailableForItem(fileOption, item);
+                        const {
+                          isApproved: isFileApproved,
+                          approvedByName,
+                          approvedAt,
+                        } = isQcApprovalMode
+                          ? getItemFileApprovalInfo(item, fileOption)
+                          : { isApproved: false, approvedByName: "", approvedAt: null };
+                        const approvedAtLabel = approvedAt ? formatDateDDMMYYYY(approvedAt, "") : "";
                         return (
                           <FileCell key={fileOption.value} data-label={fileOption.label} className={shippingMarkFiles ? "shipping-mark-file-window" : undefined}>
                             <div className="d-flex flex-column gap-2">
@@ -1130,9 +1140,9 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
                                     />
                                   )}
                                   {!isProductImageFileType(fileOption.value) && (
-                                    <span className={`badge align-self-start ${isQcApprovalMode ? "text-bg-warning" : "text-bg-success"}`}>
+                                    <span className={`badge align-self-start ${isQcApprovalMode ? (isFileApproved ? "text-bg-success" : "text-bg-warning") : "text-bg-success"}`}>
                                       {isQcApprovalMode
-                                        ? approvalStatus === "completed" ? "QC approved" : approvalStatus === "pending" ? "Pending QC approval" : "QC approval"
+                                        ? isFileApproved ? "QC approved" : "Pending QC approval"
                                         : storedFiles.length > 1
                                           ? `${storedFiles.length} Uploaded`
                                           : "Uploaded"}
@@ -1146,6 +1156,12 @@ const ItemFilesPage = ({ shippingMarkFiles = false }) => {
                                     Missing
                                   </span>
                                 </div>
+                              )}
+                              {isQcApprovalMode && isFileApproved && (
+                                <small className="text-secondary">
+                                  Approved by: {approvedByName || "Unknown"}
+                                  {approvedAtLabel ? ` (${approvedAtLabel})` : ""}
+                                </small>
                               )}
                               {canUploadThisFile && (
                                 <button
