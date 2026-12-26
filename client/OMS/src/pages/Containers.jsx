@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
 import SortHeaderButton from "../components/SortHeaderButton";
@@ -12,7 +12,7 @@ import { downloadPdfResponse } from "../services/pdfExport.service";
 import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
 import { areSearchParamsEquivalent } from "../utils/searchParams";
 import { getUserFromToken } from "../auth/auth.service";
-import { hasShipmentEditRole } from "../auth/permissions";
+import { hasShipmentEditRole, isQcOnlyUserRole, isViewerRole } from "../auth/permissions";
 import { usePermissions } from "../auth/PermissionContext";
 import "../App.css";
 
@@ -93,7 +93,11 @@ const Containers = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   useRememberSearchParams(searchParams, setSearchParams, "containers-list");
   const user = getUserFromToken();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, role: permissionRole } = usePermissions();
+  const canAccessBulkShipping =
+    !isQcOnlyUserRole(user?.role) &&
+    !isViewerRole(permissionRole || user?.role) &&
+    (hasPermission("containers", "edit") || hasPermission("containers", "manage"));
   const canUpdateContainers =
     hasPermission("containers", "edit") ||
     hasPermission("shipments", "edit") ||
@@ -527,14 +531,21 @@ const Containers = () => {
             Back
           </button>
           <h2 className="h4 mb-0">Containers</h2>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={fetchContainers}
-            disabled={loading}
-          >
-            {loading ? "Loading..." : "Refresh"}
-          </button>
+          <div className="d-flex flex-wrap justify-content-end gap-2">
+            {canAccessBulkShipping && (
+              <Link className="btn btn-outline-primary btn-sm" to="/container">
+                Bulk Shipping
+              </Link>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={fetchContainers}
+              disabled={loading}
+            >
+              {loading ? "Loading..." : "Refresh"}
+            </button>
+          </div>
         </div>
 
         <div className="card om-card mb-3">

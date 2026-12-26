@@ -416,6 +416,8 @@ const SampleModal = ({
       return {
         ...eudr,
         stuffing_date: shippingContext.stuffing_date,
+        shipping_ETD: shippingContext.shipping_ETD,
+        shipping_ETA: shippingContext.shipping_ETA,
         container: shippingContext.container,
         invoice_number: shippingContext.invoice_number || "",
         stuffed_by: stuffedBy,
@@ -808,7 +810,7 @@ const SampleModal = ({
                 {usesExternalShippingContext && (
                   <div className="col-12">
                     <div className="small text-secondary">
-                      This sample will use the current bulk shipping container, date, invoice,
+                      This sample will use the current bulk shipping container, dates, invoice,
                       and shipped-by details from the page.
                     </div>
                   </div>

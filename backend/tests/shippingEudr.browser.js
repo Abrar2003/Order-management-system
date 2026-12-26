@@ -59,14 +59,14 @@ const server = http.createServer((req, res) => {
         return respond({ data: sample });
       }
       if (route.startsWith("/auth/")) return respond({ user: { id, role: "super_admin", name: "Admin", brand_scope: "all" } });
-      if (route === "/permissions/me") return respond({ role: "super_admin", permissions: { orders: { edit: true }, items: { view: true }, shipments: { edit: true, view: true } } });
+      if (route === "/permissions/me") return respond({ role: "super_admin", permissions: { orders: { edit: true }, items: { view: true }, shipments: { edit: true, view: true }, containers: { edit: true } } });
       if (route === "/orders/brands-and-vendors") return respond({ brands: ["Giga"], vendors: ["Test Vendor"] });
       if (route === "/wood-species") return respond({ data: [species] });
       if (route.startsWith("/orders/shipments/timber-cft/")) return respond({ timber_cft: null });
       if (route === "/orders/shipments") return respond({ data: [order], pagination: { page: 1, totalPages: 1, totalRecords: 1 }, filters: {}, summary: {} });
       if (route === "/qc/list") return respond({ data: [
-        { order, item: order.item, quantities: { qc_passed: 10, client_demand: 10 } },
-        { order: { ...order, _id: species._id, order_id: "PO-SECOND" }, item: order.item, quantities: { qc_passed: 10, client_demand: 10 } },
+        { order: { ...order, brand: "Giga" }, item: order.item, quantities: { qc_passed: 10, client_demand: 10 } },
+        { order: { ...order, _id: species._id, order_id: "PO-SECOND" }, order_meta: { brand: "Other Brand" }, item: order.item, quantities: { qc_passed: 10, client_demand: 10 } },
         ...(rejectBulkRows ? bulkRejections.map(row => ({
           order: { ...order, _id: row.id, order_id: row.orderId },
           item: { item_code: row.itemCode }, quantities: { qc_passed: 10, client_demand: 10 },
@@ -136,10 +136,42 @@ const server = http.createServer((req, res) => {
     await wood();
     await saved("Add Sample");
 
-    await page.goto(origin + "/container?vendor=Test%20Vendor", { waitUntil: "networkidle0" });
+    await page.goto(origin + "/containers", { waitUntil: "networkidle0" });
+    const bulkShippingLink = '.containers-page-shell a[href="/container"]';
+    await page.waitForSelector(bulkShippingLink);
+    await page.$eval(bulkShippingLink, link => link.click());
+    await page.waitForSelector("#bulk-shipping-po");
+    await page.waitForFunction(() => [...document.querySelectorAll("select option")].some(option => option.value === "Test Vendor"));
+    await field("Vendor", "Test Vendor");
+    await page.waitForSelector('tbody input[type="checkbox"]');
     await field("Container Number", "MSCU-123456-7");
     await field("Stuffed By", "shipped_by_vendor");
-    await page.$$eval('tbody input[type="checkbox"]', nodes => nodes.forEach(node => node.click()));
+    await field("ETD (Optional)", "2026-12-28");
+    await field("ETA (Optional)", "2027-01-15");
+    await field("Filter by Brand", "Giga");
+    await click("Apply");
+    const visibleOrders = () => page.$$eval("tbody tr td:first-child", nodes => nodes.map(node => node.textContent));
+    assert.deepEqual(await visibleOrders(), ["PO-EUDR"]);
+    await page.$eval('tbody input[type="checkbox"]', input => input.click());
+    await click("Clear Filters");
+    await page.$eval('thead button[aria-label^="Order ID."]', button => button.click());
+    assert.deepEqual(await visibleOrders(), ["PO-SECOND", "PO-EUDR"]);
+    await field("Filter by PO", "PO-SECOND");
+    await click("Apply");
+    assert.deepEqual(await visibleOrders(), ["PO-EUDR", "PO-SECOND"]);
+    await field("Filter by PO", "");
+    await field("Filter by Brand", "Other Brand");
+    await click("Apply");
+    assert.deepEqual(await visibleOrders(), ["PO-EUDR", "PO-SECOND"]);
+    assert.equal(await page.$eval('tbody input[type="checkbox"]', node => node.checked), true);
+    await page.evaluate(() => {
+      const input = document.querySelectorAll('tbody input[type="number"]')[1];
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "3");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await field("Filter by PO", "PO-MISSING");
+    await click("Apply");
+    assert.deepEqual(await visibleOrders(), ["PO-SECOND", "PO-EUDR"]);
     await toggle();
     await page.waitForSelector("fieldset");
     assert.equal((await page.$$("fieldset")).length, 1, "One wood form per item, even across two POs");
@@ -152,6 +184,21 @@ const server = http.createServer((req, res) => {
     assert.equal(mutations.length, before);
     await wood();
     await saved("Finalize Bulk", 2);
+    assert.deepEqual(mutations.slice(before).map(payload => payload.quantity), [10, 3]);
+    for (const payload of mutations.slice(before)) {
+      assert.equal(payload.shipping_ETD, "2026-12-28");
+      assert.equal(payload.shipping_ETA, "2027-01-15");
+    }
+
+    await toggle();
+    await click("Add Sample");
+    await page.waitForSelector(".modal");
+    await field("Existing Sample", id);
+    await field("Quantity", "2");
+    await click("Add Sample");
+    await page.waitForFunction(() => !document.querySelector(".modal"));
+    assert.equal(mutations.at(-1).shipping_ETD, "2026-12-28");
+    assert.equal(mutations.at(-1).shipping_ETA, "2027-01-15");
 
     rejectBulkRows = true;
     await page.goto(origin + "/container?vendor=Test%20Vendor", { waitUntil: "networkidle0" });
@@ -161,6 +208,8 @@ const server = http.createServer((req, res) => {
     await click("Finalize Bulk");
     await page.waitForFunction(() => document.querySelector(".alert-success")?.textContent.includes("2 shipments added"));
     await page.waitForFunction(() => document.querySelectorAll('tbody input[type="checkbox"]').length === 6);
+    assert.equal(mutations.at(-1).shipping_ETD, undefined);
+    assert.equal(mutations.at(-1).shipping_ETA, undefined);
     const failures = await page.$$eval(".alert-danger li", nodes => nodes.map(node => node.textContent));
     assert.equal(failures.length, bulkRejections.length);
     for (const { orderId, itemCode, message } of bulkRejections) {
@@ -168,6 +217,6 @@ const server = http.createServer((req, res) => {
     }
     assert.match(failures.join(" "), /Check the order or sample shipment history before trying again/);
     assert.deepEqual(errors, []);
-    console.log("Shipping browser checks passed: EUDR validation, shared item forms, CFT preview and bulk row failures.");
+    console.log("Shipping browser checks passed: navigation, filters, retained selection, optional dates, EUDR and bulk row failures.");
   } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

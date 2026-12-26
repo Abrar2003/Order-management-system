@@ -83,6 +83,8 @@ const Container = () => {
   const [shippingDate, setShippingDate] = useState(() =>
     toDDMMYYYYInputValue(searchParams.get("shipping_date"), getTodayDDMMYYYY()),
   );
+  const [shippingEtd, setShippingEtd] = useState("");
+  const [shippingEta, setShippingEta] = useState("");
   const [vendor, setVendor] = useState(() =>
     normalizeSearchParam(searchParams.get("vendor")),
   );
@@ -97,6 +99,10 @@ const Container = () => {
   const [draftOrderIdFilter, setDraftOrderIdFilter] = useState(() =>
     normalizeSearchParam(searchParams.get("order_id")),
   );
+  const [brandFilter, setBrandFilter] = useState(() =>
+    normalizeSearchParam(searchParams.get("brand")),
+  );
+  const [draftBrandFilter, setDraftBrandFilter] = useState(brandFilter);
   const [statusFilter, setStatusFilter] = useState(() =>
     normalizeFilterParam(searchParams.get("status"), "all"),
   );
@@ -200,6 +206,7 @@ const Container = () => {
           id: key,
           orderDocumentId,
           orderId: qc?.order_meta?.order_id || order?.order_id || "N/A",
+          brand: normalizeSearchParam(order?.brand || qc?.order_meta?.brand),
           itemCode: qc?.item?.item_code || order?.item?.item_code || "N/A",
           timberCft: qc?.item?.timber_cft ?? null,
           wood: woodForm(qc?.item || {}),
@@ -254,6 +261,7 @@ const Container = () => {
     );
     const nextVendor = normalizeSearchParam(searchParams.get("vendor"));
     const nextOrderIdFilter = normalizeSearchParam(searchParams.get("order_id"));
+    const nextBrandFilter = normalizeSearchParam(searchParams.get("brand"));
     const nextStatusFilter = normalizeFilterParam(searchParams.get("status"), "all");
 
     setContainerNumber((prev) => (prev === nextContainerNumber ? prev : nextContainerNumber));
@@ -262,6 +270,8 @@ const Container = () => {
     setVendor((prev) => (prev === nextVendor ? prev : nextVendor));
     setOrderIdFilter((prev) => (prev === nextOrderIdFilter ? prev : nextOrderIdFilter));
     setDraftOrderIdFilter((prev) => (prev === nextOrderIdFilter ? prev : nextOrderIdFilter));
+    setBrandFilter((prev) => (prev === nextBrandFilter ? prev : nextBrandFilter));
+    setDraftBrandFilter((prev) => (prev === nextBrandFilter ? prev : nextBrandFilter));
     setStatusFilter((prev) => (prev === nextStatusFilter ? prev : nextStatusFilter));
     setDraftStatusFilter((prev) => (prev === nextStatusFilter ? prev : nextStatusFilter));
     setSyncedQuery((prev) => (prev === currentQuery ? prev : currentQuery));
@@ -283,12 +293,14 @@ const Container = () => {
     if (shippingDateIso) next.set("shipping_date", shippingDateIso);
     if (vendorValue) next.set("vendor", vendorValue);
     if (orderIdValue) next.set("order_id", orderIdValue);
+    if (brandFilter) next.set("brand", brandFilter);
     if (statusFilter && statusFilter !== "all") next.set("status", statusFilter);
 
     if (!areSearchParamsEquivalent(next, searchParams)) {
       setSearchParams(next, { replace: true });
     }
   }, [
+    brandFilter,
     containerNumber,
     invoiceNumber,
     orderIdFilter,
@@ -323,6 +335,10 @@ const Container = () => {
   );
 
   const combinedRows = useMemo(() => [...rows, ...sampleRows], [rows, sampleRows]);
+  const brandOptions = useMemo(
+    () => normalizeTextOptions(combinedRows.map((row) => row.brand)),
+    [combinedRows],
+  );
 
   const filteredRows = useMemo(() => {
     const normalizedOrderId = String(orderIdFilter || "").trim().toLowerCase();
@@ -337,9 +353,24 @@ const Container = () => {
           ? true
           : String(row.status || "").trim() === normalizedStatus;
 
-      return matchesOrderId && matchesStatus;
+      const matchesBrand = !brandFilter || row.brand === brandFilter;
+
+      return matchesOrderId && matchesBrand && matchesStatus;
     });
-  }, [combinedRows, orderIdFilter, statusFilter]);
+  }, [brandFilter, combinedRows, orderIdFilter, statusFilter]);
+
+  const selectedRows = useMemo(
+    () =>
+      combinedRows
+        .map((row) => ({ ...row, quantity: Number(row.quantityInput) }))
+        .filter((row) => Number.isFinite(row.quantity) && row.quantity > 0),
+    [combinedRows],
+  );
+
+  const selectedOutsideFilters = useMemo(() => {
+    const filteredIds = new Set(filteredRows.map((row) => row.id));
+    return selectedRows.filter((row) => !filteredIds.has(row.id));
+  }, [filteredRows, selectedRows]);
 
   const handleSortColumn = useCallback(
     (column, defaultDirection = "asc") => {
@@ -358,34 +389,43 @@ const Container = () => {
   const handleApplyFilters = useCallback((event) => {
     event?.preventDefault();
     setOrderIdFilter(normalizeSearchParam(draftOrderIdFilter));
+    setBrandFilter(draftBrandFilter);
     setStatusFilter(normalizeFilterParam(draftStatusFilter, "all"));
-  }, [draftOrderIdFilter, draftStatusFilter]);
+  }, [draftBrandFilter, draftOrderIdFilter, draftStatusFilter]);
 
   const handleClearFilters = useCallback(() => {
     setDraftOrderIdFilter("");
+    setDraftBrandFilter("");
     setDraftStatusFilter("all");
     setOrderIdFilter("");
+    setBrandFilter("");
     setStatusFilter("all");
   }, []);
 
-  const sortedRows = useMemo(
-    () =>
-      sortClientRows(filteredRows, {
-        sortBy,
-        sortOrder,
-        getSortValue: (row, column) => {
-          if (column === "orderId") return row?.orderId;
-          if (column === "itemCode") return row?.itemCode;
-          if (column === "itemDescription") return row?.itemDescription;
-          if (column === "orderQuantity") return Number(row?.orderQuantity || 0);
-          if (column === "passed") return Number(row?.passed || 0);
-          if (column === "pending") return Number(row?.pending || 0);
-          if (column === "status") return row?.status;
-          return "";
-        },
-      }),
-    [filteredRows, sortBy, sortOrder],
-  );
+  const sortedRows = useMemo(() => {
+    const sorted = sortClientRows([...filteredRows, ...selectedOutsideFilters], {
+      sortBy,
+      sortOrder,
+      getSortValue: (row, column) => {
+        if (column === "orderId") return row?.orderId;
+        if (column === "itemCode") return row?.itemCode;
+        if (column === "itemDescription") return row?.itemDescription;
+        if (column === "orderQuantity") return Number(row?.orderQuantity || 0);
+        if (column === "passed") return Number(row?.passed || 0);
+        if (column === "pending") return Number(row?.pending || 0);
+        if (column === "status") return row?.status;
+        return "";
+      },
+    });
+
+    if (!orderIdFilter && !brandFilter) return sorted;
+
+    const selectedIds = new Set(selectedRows.map((row) => row.id));
+    return [
+      ...sorted.filter((row) => selectedIds.has(row.id)),
+      ...sorted.filter((row) => !selectedIds.has(row.id)),
+    ];
+  }, [brandFilter, filteredRows, orderIdFilter, selectedOutsideFilters, selectedRows, sortBy, sortOrder]);
 
   const handleUsePassedToggle = (rowId, checked) => {
     const updateRows = (prevRows) =>
@@ -434,22 +474,16 @@ const Container = () => {
     setSampleRows(updateRows);
   };
 
-  const selectedRows = useMemo(
-    () =>
-      filteredRows
-        .map((row) => ({
-          ...row,
-          quantity: Number(row.quantityInput),
-        }))
-        .filter((row) => Number.isFinite(row.quantity) && row.quantity > 0),
-    [filteredRows],
-  );
   const previewRows = selectedRows.map(row => ({ ...row,
     timberCft: eudrNeeded ? woodCft(woodDrafts[row.itemCode] || row.wood || woodForm()) : row.timberCft,
   }));
   const selectedTimberMilliCft = previewRows.reduce((sum, row) => row.timberCft == null || !Number.isFinite(row.timberCft) ? sum : sum + Math.round(row.timberCft * 1000 * row.quantity), 0);
   const selectedMissingTimberCft = previewRows.filter(row => row.timberCft == null || !Number.isFinite(row.timberCft)).length;
   const selectedItems = new Map(selectedRows.map(row => [row.itemCode, row]));
+  const shippingEstimates = {
+    shipping_ETD: shippingEtd || undefined,
+    shipping_ETA: shippingEta || undefined,
+  };
 
   const handleBulkFinalize = async () => {
     setError("");
@@ -526,6 +560,7 @@ const Container = () => {
             : `/orders/finalize-order/${row.orderDocumentId}`, {
             ...eudrPayload,
             stuffing_date: shippingDateIso,
+            ...shippingEstimates,
             container,
             invoice_number: invoiceNumberValue,
             stuffed_by: stuffedBy,
@@ -598,9 +633,9 @@ const Container = () => {
 
         <div className="card om-card mb-3">
           <div className="card-body">
-            <div className="row g-2 justify-content-center align-items-end">
+            <div className="row g-2 align-items-end">
               {!isViewOnly && (
-                <div className="col-md-3">
+                <div className="col-sm-6 col-lg-3">
                   <label className="form-label">Container Number</label>
                   <input
                     type="text"
@@ -613,7 +648,7 @@ const Container = () => {
               )}
 
               {!isViewOnly && (
-                <div className="col-md-3">
+                <div className="col-sm-6 col-lg-3">
                   <label className="form-label">Invoice Number (Optional)</label>
                   <input
                     type="text"
@@ -626,7 +661,7 @@ const Container = () => {
               )}
 
               {!isViewOnly && (
-                <div className="col-md-2">
+                <div className="col-sm-6 col-lg-3">
                   <label className="form-label">Stuffed By</label>
                   <select
                     className="form-select"
@@ -646,30 +681,14 @@ const Container = () => {
                 </div>
               )}
 
-              {!isViewOnly && (
-                <div className="col-md-2">
-                  <label className="form-label">Shipping Date</label>
-                  <input
-                    type="date"
-                    lang="en-GB"
-                    className="form-control"
-                    value={toISODateString(shippingDate)}
-                    onChange={(e) =>
-                      setShippingDate(toDDMMYYYYInputValue(e.target.value, ""))
-                    }
-                  />
-                </div>
-              )}
-
-              <div className={isViewOnly ? "col-md-4" : "col-md-2"}>
+              <div className="col-sm-6 col-lg-3">
                 <label className="form-label">Vendor</label>
                 <select
                   className="form-select"
                   value={vendor}
                   onChange={(e) => {
                     setVendor(e.target.value);
-                    setOrderIdFilter("");
-                    setStatusFilter("all");
+                    handleClearFilters();
                     setError("");
                     setSuccess("");
                   }}
@@ -685,7 +704,47 @@ const Container = () => {
               </div>
 
               {!isViewOnly && (
-                <div className="col-md-2 d-grid">
+                <>
+                  <div className="col-sm-6 col-lg-3">
+                    <label className="form-label" htmlFor="bulk-shipping-date">Shipping Date</label>
+                    <input
+                      id="bulk-shipping-date"
+                      type="date"
+                      lang="en-GB"
+                      className="form-control"
+                      value={toISODateString(shippingDate)}
+                      onChange={(e) =>
+                        setShippingDate(toDDMMYYYYInputValue(e.target.value, ""))
+                      }
+                    />
+                  </div>
+                  <div className="col-sm-6 col-lg-3">
+                    <label className="form-label" htmlFor="bulk-shipping-etd">ETD (Optional)</label>
+                    <input
+                      id="bulk-shipping-etd"
+                      type="date"
+                      lang="en-GB"
+                      className="form-control"
+                      value={shippingEtd}
+                      onChange={(e) => setShippingEtd(e.target.value)}
+                    />
+                  </div>
+                  <div className="col-sm-6 col-lg-3">
+                    <label className="form-label" htmlFor="bulk-shipping-eta">ETA (Optional)</label>
+                    <input
+                      id="bulk-shipping-eta"
+                      type="date"
+                      lang="en-GB"
+                      className="form-control"
+                      value={shippingEta}
+                      onChange={(e) => setShippingEta(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+
+              {!isViewOnly && (
+                <div className="col-sm-6 col-lg-3 d-grid">
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -720,6 +779,7 @@ const Container = () => {
               {!isViewOnly && (
                 <span className="om-summary-chip">
                   Selected: {selectedRows.length}
+                  {selectedOutsideFilters.length > 0 && ` (${selectedOutsideFilters.length} outside filters)`}
                 </span>
               )}
               {!isViewOnly && <span className="om-summary-chip">Selected stuffed CFT: {(selectedTimberMilliCft / 1000).toFixed(3)}</span>}
@@ -735,15 +795,16 @@ const Container = () => {
             </>}
 
             <form className="row g-2 align-items-end" onSubmit={handleApplyFilters}>
-              <div className="col-md-4">
-                <label className="form-label">Filter by Order ID</label>
+              <div className="col-sm-6 col-lg-3">
+                <label className="form-label" htmlFor="bulk-shipping-po">Filter by PO</label>
                 <input
+                  id="bulk-shipping-po"
                   type="text"
                   className="form-control"
                   value={draftOrderIdFilter}
                   list="bulk-container-order-id-options"
                   onChange={(e) => setDraftOrderIdFilter(e.target.value)}
-                  placeholder="Type order ID"
+                  placeholder="Type PO number"
                 />
                 <datalist id="bulk-container-order-id-options">
                   {orderIdOptions.map((orderId) => (
@@ -751,9 +812,26 @@ const Container = () => {
                   ))}
                 </datalist>
               </div>
-              <div className="col-md-3">
-                <label className="form-label">Filter by Status</label>
+              <div className="col-sm-6 col-lg-3">
+                <label className="form-label" htmlFor="bulk-shipping-brand">Filter by Brand</label>
                 <select
+                  id="bulk-shipping-brand"
+                  className="form-select"
+                  value={draftBrandFilter}
+                  onChange={(e) => setDraftBrandFilter(e.target.value)}
+                >
+                  <option value="">All Brands</option>
+                  {brandOptions.map((brand) => (
+                    <option key={brand} value={brand}>
+                      {brand}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-sm-6 col-lg-3">
+                <label className="form-label" htmlFor="bulk-shipping-status">Filter by Status</label>
+                <select
+                  id="bulk-shipping-status"
                   className="form-select"
                   value={draftStatusFilter}
                   onChange={(e) => setDraftStatusFilter(e.target.value)}
@@ -766,7 +844,7 @@ const Container = () => {
                   ))}
                 </select>
               </div>
-              <div className="col-md-2 d-grid gap-2">
+              <div className="col-sm-6 col-lg-3 d-flex flex-wrap gap-2">
                 <button type="submit" className="btn btn-primary">
                   Apply
                 </button>
@@ -931,6 +1009,7 @@ const Container = () => {
           shippingContext={{
             eudr_needed: eudrNeeded,
             stuffing_date: toISODateString(shippingDate),
+            ...shippingEstimates,
             container: String(containerNumber || "").trim(),
             invoice_number: String(invoiceNumber || "").trim(),
             stuffed_by: inspectorById.get(String(stuffedById || "").trim()) || null,

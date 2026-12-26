@@ -16,6 +16,7 @@ const species = "507f1f77bcf86cd799439012";
 const user = { _id: id, role: "admin", name: "Shipping Admin" };
 const shipping = { container: "MSCU-123456-7", stuffing_date: "2026-10-23", quantity: 1,
   stuffed_by: { id: "shipped_by_vendor", name: "Shipped By Vendor" } };
+const shippingEstimates = { shipping_ETD: "2026-10-28", shipping_ETA: "2026-11-15" };
 const metadata = { finished_wood_volume: { value: "0.5", unit: "cft" }, hs_code: "9403 60",
   species_composition: [{ species, share_bp: 10000 }] };
 const response = () => ({ status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } });
@@ -65,17 +66,29 @@ test("order shipping rejects incomplete EUDR details, saves valid item fields an
   assert.match(res.body.message, /CFT.*wood type.*HSN/);
   assert.equal(orderSave.mock.calls.length, 0);
   assert.equal(itemSave.mock.calls.length, 0);
+  for (const field of Object.keys(shippingEstimates)) {
+    res = response();
+    await finalizeOrder(req({ eudr_needed: true, ...metadata, [field]: "2026-02-30" }), res);
+    assert.equal(res.code, 400);
+    assert.equal(res.body.message, `${field.replace("shipping_", "")} is invalid`);
+  }
+  assert.equal(order.shipment.length, 0);
+  assert.equal(itemSave.mock.calls.length, 0);
   res = response();
-  await finalizeOrder(req({ eudr_needed: true, ...metadata }), res);
+  await finalizeOrder(req({ eudr_needed: true, ...metadata, ...shippingEstimates }), res);
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(order.shipment[0].eudr_needed, true);
+  assert.equal(order.shipment[0].shipping_ETD.toISOString().slice(0, 10), shippingEstimates.shipping_ETD);
+  assert.equal(order.shipment[0].shipping_ETA.toISOString().slice(0, 10), shippingEstimates.shipping_ETA);
   assert.equal(item.hs_code, "940360");
   assert.equal(item.timber_cft, 0.5);
   assert.equal(item.update_history.at(-1).actor.name, user.name);
   res = response();
-  await finalizeOrder(req({ eudr_needed: false }), res);
+  await finalizeOrder(req({ eudr_needed: false, shipping_ETA: shippingEstimates.shipping_ETA }), res);
   assert.equal(res.code, 200);
   assert.equal(order.shipment[1].eudr_needed, false);
+  assert.equal(order.shipment[1].shipping_ETD, null);
+  assert.equal(order.shipment[1].shipping_ETA.toISOString().slice(0, 10), shippingEstimates.shipping_ETA);
   assert.equal(itemSave.mock.calls.length, 1);
 });
 
@@ -93,9 +106,11 @@ test("sample shipping validates and saves EUDR details on the same sample", asyn
   assert.equal(res.code, 400);
   assert.equal(save.mock.calls.length, 0);
   res = response();
-  await finalizeSampleShipment({ params: { id }, user, body: { ...shipping, eudr_needed: true, ...metadata } }, res);
+  await finalizeSampleShipment({ params: { id }, user, body: { ...shipping, eudr_needed: true, ...metadata, ...shippingEstimates } }, res);
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(sample.shipment[0].eudr_needed, true);
+  assert.equal(sample.shipment[0].shipping_ETD.toISOString().slice(0, 10), shippingEstimates.shipping_ETD);
+  assert.equal(sample.shipment[0].shipping_ETA.toISOString().slice(0, 10), shippingEstimates.shipping_ETA);
   assert.equal(sample.timber_cft, 0.5);
   assert.equal(sample.hs_code, "940360");
   assert.equal(String(sample.species_composition[0].species), species);

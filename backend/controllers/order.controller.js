@@ -12986,6 +12986,8 @@ exports.finalizeOrder = async (req, res) => {
   try {
     const {
       stuffing_date,
+      shipping_ETD,
+      shipping_ETA,
       container,
       quantity,
       remarks,
@@ -13044,9 +13046,13 @@ exports.finalizeOrder = async (req, res) => {
       invoice_number ?? invoiceNumber ?? invoice,
       "",
     );
-    let parsedStuffedBy;
+    let shipmentDetails;
     try {
-      parsedStuffedBy = normalizeShipmentStuffedBy(stuffed_by ?? stuffedBy);
+      shipmentDetails = {
+        stuffed_by: normalizeShipmentStuffedBy(stuffed_by ?? stuffedBy),
+        shipping_ETD: parseOptionalShipmentDate(shipping_ETD, "ETD"),
+        shipping_ETA: parseOptionalShipmentDate(shipping_ETA, "ETA"),
+      };
     } catch (error) {
       return res.status(400).json({ message: error.message });
     }
@@ -13121,6 +13127,7 @@ exports.finalizeOrder = async (req, res) => {
 
     order.shipment = order.shipment || [];
     order.shipment.push({
+      ...shipmentDetails,
       eudr_needed: needsEudr,
       container: parsedContainer,
       invoice_number: parsedInvoiceNumber,
@@ -13128,7 +13135,6 @@ exports.finalizeOrder = async (req, res) => {
       quantity: parsedQuantity,
       pending,
       remaining_remarks: remarks,
-      stuffed_by: parsedStuffedBy,
       updated_at: updatedAt,
       updated_by: buildAuditActor(req.user),
     });
