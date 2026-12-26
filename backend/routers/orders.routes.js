@@ -174,6 +174,17 @@ router.get(
 router.get("/brands-and-vendors", authenticate, requirePermission("orders", "view"), cacheRoute("options-v2", MEDIUM_CACHE_TTL), getOrderSummary);
 router.get("/shipping-pending", authenticate, requirePermission("orders", "view"), cacheRoute("orders", SHORT_CACHE_TTL), getShippingPending);
 router.get("/goods-ready-to-ship", authenticate, requirePermission("orders", "view"), goodsReadyToShip.list);
+for (const [format, action] of [["xlsx", "export_excel"], ["pdf", "export_pdf"]]) {
+  router.get(
+    `/goods-ready-to-ship/export/${format}`,
+    authenticate,
+    requirePermission("orders", "view"),
+    securityLog(action, "goods_ready_to_ship", {
+      metadata: (req, res) => ({ filters: req.query, rows: res.locals.exportRowCount }),
+    }),
+    (req, res) => goodsReadyToShip.exportReport(req, res, format),
+  );
+}
 router.patch(
   "/goods-ready-to-ship/:id",
   authenticate,

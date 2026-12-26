@@ -4,6 +4,7 @@ const { deriveOrderProgress } = require("../helpers/orderStatus");
 const { normalizeUserRoleKey } = require("../helpers/userRole");
 const { getVendorName } = require("../helpers/vendorRef");
 const { classifyHsn } = require("../services/containerEudr.service");
+const { buildGoodsReadyExport } = require("../services/goodsReadyToShipExport.service");
 const {
   ACTIVE_ORDER_MATCH,
   fetchPackedGoodsOrders,
@@ -69,6 +70,27 @@ exports.list = async (req, res) => {
   } catch (error) {
     console.error("Goods Ready to Ship list failed", error);
     return res.status(500).json({ message: "Could not load goods ready to ship." });
+  }
+};
+
+exports.exportReport = async (req, res, format) => {
+  const { search = "", brand = "", vendor = "", eudr_status = "", readiness = "" } = req.query;
+  if ([search, brand, vendor, eudr_status, readiness].some((value) => typeof value !== "string")) {
+    return res.status(400).json({ message: "Invalid Goods Ready to Ship export filters." });
+  }
+
+  try {
+    const lines = await readRows(req.user);
+    const { buffer, rowCount } = await buildGoodsReadyExport(lines.map(({ row }) => row), {
+      search: search.trim(), brand, vendor, eudr_status, readiness,
+    }, format);
+    res.locals.exportRowCount = rowCount;
+    res.set("Cache-Control", "no-store");
+    res.attachment(`goods-ready-to-ship-${new Date().toISOString().slice(0, 10)}.${format}`);
+    return res.send(buffer);
+  } catch (error) {
+    console.error("Goods Ready to Ship export failed", error);
+    return res.status(500).json({ message: "Could not export goods ready to ship." });
   }
 };
 

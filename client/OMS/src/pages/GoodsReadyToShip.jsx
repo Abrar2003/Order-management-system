@@ -3,6 +3,7 @@ import api from "../api/axios";
 import { usePermissions } from "../auth/PermissionContext";
 import { hasShipmentEditRole, isQcOnlyUserRole } from "../auth/permissions";
 import Navbar from "../components/Navbar";
+import { downloadBlobResponse } from "../services/pdfExport.service";
 import { formatDateTimeIST } from "../utils/date";
 
 const ENDPOINT = "/orders/goods-ready-to-ship";
@@ -26,8 +27,10 @@ export default function GoodsReadyToShip() {
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(null);
+  const [exporting, setExporting] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -75,11 +78,34 @@ export default function GoodsReadyToShip() {
   const currentPage = Math.min(page, totalPages);
   const first = (currentPage - 1) * PAGE_SIZE;
   const visibleRows = filtered.slice(first, first + PAGE_SIZE);
+  const exportDisabled = loading || Boolean(loadError || saving || exporting) || filtered.length === 0;
 
   function refresh() {
     setLoading(true);
     setLoadError("");
     setReload((value) => value + 1);
+  }
+
+  async function exportReport(format) {
+    setExporting(format);
+    setExportError("");
+    try {
+      const response = await api.get(`${ENDPOINT}/export/${format}`, {
+        params: {
+          search: search.trim() || undefined,
+          brand: brandFilter || undefined,
+          vendor: vendorFilter || undefined,
+          eudr_status: eudrFilter || undefined,
+          readiness: readinessFilter || undefined,
+        },
+        responseType: "blob",
+      });
+      downloadBlobResponse(response, `goods-ready-to-ship-${new Date().toISOString().slice(0, 10)}.${format}`);
+    } catch {
+      setExportError(`Could not download the ${format === "pdf" ? "PDF" : "Excel"} export. Try again.`);
+    } finally {
+      setExporting("");
+    }
   }
 
   async function setReady(row, ready) {
@@ -111,7 +137,19 @@ export default function GoodsReadyToShip() {
     <>
       <Navbar />
       <main className="page-shell py-3">
-        <h1 className="h4 mb-3">Goods Ready to Ship</h1>
+        <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <h1 className="h4 mb-0">Goods Ready to Ship</h1>
+          <div className="d-flex gap-2">
+            <button type="button" className="btn btn-outline-primary btn-sm" disabled={exportDisabled}
+              onClick={() => exportReport("xlsx")}>
+              {exporting === "xlsx" ? "Exporting Excel…" : "Export Excel"}
+            </button>
+            <button type="button" className="btn btn-outline-primary btn-sm" disabled={exportDisabled}
+              onClick={() => exportReport("pdf")}>
+              {exporting === "pdf" ? "Exporting PDF…" : "Export PDF"}
+            </button>
+          </div>
+        </div>
         <div className="d-flex align-items-end flex-wrap gap-2 mb-3">
           <div>
             <label className="form-label small mb-1" htmlFor="goods-ready-search">Find an item or PO</label>
@@ -158,6 +196,7 @@ export default function GoodsReadyToShip() {
         </div>
         {loadError && <p className="alert alert-danger" role="alert">{loadError}</p>}
         {saveError && <p className="alert alert-danger" role="alert">{saveError}</p>}
+        {exportError && <p className="alert alert-danger" role="alert">{exportError}</p>}
         {loading && <p className="text-secondary" role="status">Loading goods ready to ship…</p>}
         {!loading && !loadError && (
           <div className="card om-card">

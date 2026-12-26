@@ -96,12 +96,12 @@ const parseFilename = (disposition, fallback) => {
   return basicMatch?.[1]?.trim() || fallback;
 };
 
-export const downloadPdfResponse = (response, fallbackFilename) => {
+export const downloadBlobResponse = (response, fallbackFilename, contentType = response?.headers?.["content-type"]) => {
   const filename = parseFilename(
     response?.headers?.["content-disposition"],
     fallbackFilename,
   );
-  const blob = new Blob([response.data], { type: "application/pdf" });
+  const blob = new Blob([response.data], { type: contentType });
   const url = window.URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -111,6 +111,9 @@ export const downloadPdfResponse = (response, fallbackFilename) => {
   anchor.remove();
   window.URL.revokeObjectURL(url);
 };
+
+export const downloadPdfResponse = (response, fallbackFilename) =>
+  downloadBlobResponse(response, fallbackFilename, "application/pdf");
 
 export const exportElementToPdf = async ({
   element,

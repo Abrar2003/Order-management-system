@@ -1,9 +1,13 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 const express = require("express");
 const mongoose = require("mongoose");
+const XLSX = require("xlsx");
+const { PDFParse } = require("pdf-parse");
 const replicaSet = require("./helpers/labelReplicaSet");
+const { closePdfRenderer } = require("../services/pdfRenderer");
 const { signAccessToken } = require("../services/authToken.service");
 const { userHasPermission } = require("../services/permission.service");
 const RolePermission = require("../models/rolePermission.model");
@@ -12,6 +16,7 @@ const ordersRouter = require("../routers/orders.routes");
 test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh QC and HSN data", { timeout: 45000 }, async (t) => {
   const replica = await replicaSet();
   t.after(replica.close);
+  t.after(closePdfRenderer);
   process.env.JWT_SECRET = "goods-ready-to-ship-isolated-test";
   const db = mongoose.connection.db;
   const id = () => new mongoose.Types.ObjectId();
@@ -35,7 +40,7 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
 
   await db.collection("brands").insertOne(brand);
   await db.collection("users").insertMany([staff, viewer, qcUser]);
-  await RolePermission.collection.insertOne({ role: "qc", permissions: { shipments: { edit: true } } });
+  await RolePermission.collection.insertOne({ role: "qc", permissions: { shipments: { edit: true }, orders: { export: false } } });
   await db.collection("orders").insertMany(orders);
   await db.collection("qcs").insertMany(orders.map((row) => ({ _id: row.qc_record, quantities: { qc_passed: 80 } })));
   await db.collection("items").insertMany([
@@ -109,4 +114,70 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
   assert.equal(removedHsn.eudr_status, "needs_hsn_review");
   await call(staff, reconfirmed, true, 409);
   assert.equal((await call(staff, removedHsn, false)).needs_reconfirmation, false);
+
+  await t.test("QC exports every filtered PO line in Excel and PDF", async () => {
+    const alternateBrand = { _id: id(), name: "Second Brand" };
+    const alternateVendor = { vendor_id: id(), name: "Second Vendor" };
+    await db.collection("brands").insertOne(alternateBrand);
+    await db.collection("users").updateOne({ _id: qcUser._id }, {
+      $push: { allowed_brands: alternateBrand._id, allowed_vendors: alternateVendor.name },
+    });
+    await db.collection("items").updateOne({ code: "CHAIR" }, { $set: { hs_code: "940161" } });
+
+    const description = "Export batch & chairs";
+    const matching = Array.from({ length: 36 }, (_, index) => order(
+      `EXPORT-${String(index + 1).padStart(3, "0")}`, "CHAIR", [{ quantity: 30 }],
+      { item: { item_code: "CHAIR", description } },
+    ));
+    const otherRows = [
+      order("EXPORT-BRAND", "CHAIR", [], { brand: alternateBrand.name }),
+      order("EXPORT-VENDOR", "CHAIR", [], { vendor: alternateVendor }),
+      order("EXPORT-EUDR", "VASE"),
+      order("EXPORT-READY", "CHAIR", [], { shipping_readiness: {
+        confirmed: true, revision: 1, item_code: "CHAIR", hs_code: "940161", passed_quantity: 80,
+        available_quantity: 80, updated_at: new Date(), updated_by: { user: staff._id, name: staff.name },
+      } }),
+      order("EXPORT-HIDDEN", "CHAIR", [], { brand: "Other Brand" }),
+    ];
+    for (const row of otherRows) row.item.description = description;
+    const exportOrders = [...matching, ...otherRows, order("EXPORT-SEARCH", "CHAIR")];
+    await db.collection("orders").insertMany(exportOrders);
+    await db.collection("qcs").insertMany(exportOrders.map(({ qc_record }) => ({
+      _id: qc_record, quantities: { qc_passed: 80 },
+    })));
+
+    const query = new URLSearchParams({ search: "  export batch & CHAIR  ", brand: brand.name,
+      vendor: vendor.name, eudr_status: "required", readiness: "not_ready" });
+    const headers = { Authorization: `Bearer ${signAccessToken(qcUser)}` };
+    const unauthenticated = await fetch(`${url}/export/xlsx?${query}`);
+    assert.equal(unauthenticated.status, 401);
+
+    const excel = await fetch(`${url}/export/xlsx?${query}`, { headers });
+    assert.equal(excel.status, 200);
+    assert.match(excel.headers.get("content-disposition"), /goods-ready-to-ship-.*\.xlsx/);
+    const workbook = XLSX.read(Buffer.from(await excel.arrayBuffer()));
+    const cells = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 });
+    assert.deepEqual(cells.slice(1).map(([po]) => po), matching.map(({ order_id }) => order_id));
+    assert.deepEqual(cells[1].slice(5), [80, 50, "940161", "EUDR required", "Not Ready"]);
+
+    const pdf = await fetch(`${url}/export/pdf?${query}`, { headers });
+    assert.equal(pdf.status, 200);
+    assert.match(pdf.headers.get("content-type"), /^application\/pdf/);
+    const parser = new PDFParse({ data: Buffer.from(await pdf.arrayBuffer()) });
+    try {
+      const { text } = await parser.getText();
+      assert.match(text, /Goods Ready to Ship/);
+      assert.match(text, /36 PO lines/);
+      assert.deepEqual(text.match(/\bEXPORT-\d{3}\b/g), matching.map(({ order_id }) => order_id));
+      assert.doesNotMatch(text, /EXPORT-(BRAND|VENDOR|EUDR|READY|HIDDEN|SEARCH)/);
+    } finally {
+      await parser.destroy();
+    }
+
+    const logs = db.collection("security_activity_logs");
+    const match = { user: qcUser._id, resource_type: "goods_ready_to_ship", "metadata.rows": matching.length };
+    for (let attempt = 0; attempt < 20 && await logs.countDocuments(match) < 2; attempt++) await delay(50);
+    const actions = (await logs.find(match).toArray()).map(({ action }) => action).sort();
+    assert.deepEqual(actions, ["export_excel", "export_pdf"]);
+  });
 });
