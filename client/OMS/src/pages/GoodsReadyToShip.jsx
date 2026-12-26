@@ -18,6 +18,8 @@ export default function GoodsReadyToShip() {
   const canEdit = !isQcOnlyUserRole(role) && (hasPermission("shipments", "edit") || hasShipmentEditRole(role));
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
+  const [brandFilter, setBrandFilter] = useState("");
+  const [vendorFilter, setVendorFilter] = useState("");
   const [eudrFilter, setEudrFilter] = useState("");
   const [readinessFilter, setReadinessFilter] = useState("");
   const [page, setPage] = useState(1);
@@ -47,9 +49,18 @@ export default function GoodsReadyToShip() {
     return () => controller.abort();
   }, [reload]);
 
+  const { brands, vendors } = useMemo(() => ({
+    brands: [...new Set([brandFilter, ...rows.map((row) => row.brand)].filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b)),
+    vendors: [...new Set([vendorFilter, ...rows.map((row) => row.vendor)].filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b)),
+  }), [rows, brandFilter, vendorFilter]);
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return rows.filter((row) => {
+      if (brandFilter && row.brand !== brandFilter) return false;
+      if (vendorFilter && row.vendor !== vendorFilter) return false;
       if (eudrFilter && row.eudr_status !== eudrFilter) return false;
       const readiness = row.ready_to_ship ? "ready" : "not_ready";
       if (readinessFilter && readiness !== readinessFilter) return false;
@@ -59,7 +70,7 @@ export default function GoodsReadyToShip() {
     })
       .sort((a, b) => a.item_code.localeCompare(b.item_code, undefined, { numeric: true })
         || a.order_id.localeCompare(b.order_id, undefined, { numeric: true }));
-  }, [rows, search, eudrFilter, readinessFilter]);
+  }, [rows, search, brandFilter, vendorFilter, eudrFilter, readinessFilter]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const first = (currentPage - 1) * PAGE_SIZE;
@@ -106,6 +117,22 @@ export default function GoodsReadyToShip() {
             <label className="form-label small mb-1" htmlFor="goods-ready-search">Find an item or PO</label>
             <input id="goods-ready-search" type="search" className="form-control form-control-sm" value={search}
               onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+          </div>
+          <div>
+            <label className="form-label small mb-1" htmlFor="goods-ready-brand-filter">Brand</label>
+            <select id="goods-ready-brand-filter" className="form-select form-select-sm" value={brandFilter}
+              onChange={(event) => { setBrandFilter(event.target.value); setPage(1); }}>
+              <option value="">All brands</option>
+              {brands.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="form-label small mb-1" htmlFor="goods-ready-vendor-filter">Vendor</label>
+            <select id="goods-ready-vendor-filter" className="form-select form-select-sm" value={vendorFilter}
+              onChange={(event) => { setVendorFilter(event.target.value); setPage(1); }}>
+              <option value="">All vendors</option>
+              {vendors.map((vendor) => <option key={vendor} value={vendor}>{vendor}</option>)}
+            </select>
           </div>
           <div>
             <label className="form-label small mb-1" htmlFor="goods-ready-eudr-filter">EUDR Status</label>
