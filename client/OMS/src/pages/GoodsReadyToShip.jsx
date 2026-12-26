@@ -9,8 +9,8 @@ const ENDPOINT = "/orders/goods-ready-to-ship";
 const PAGE_SIZE = 25;
 const EUDR_BADGES = {
   required: ["EUDR required", "text-bg-warning"],
-  not_required: ["EUDR not required", "text-bg-light"],
   needs_hsn_review: ["HSN needed", "text-bg-danger"],
+  not_required: ["EUDR not required", "text-bg-light"],
 };
 
 export default function GoodsReadyToShip() {
@@ -18,6 +18,8 @@ export default function GoodsReadyToShip() {
   const canEdit = !isQcOnlyUserRole(role) && (hasPermission("shipments", "edit") || hasShipmentEditRole(role));
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
+  const [eudrFilter, setEudrFilter] = useState("");
+  const [readinessFilter, setReadinessFilter] = useState("");
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -47,11 +49,17 @@ export default function GoodsReadyToShip() {
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return rows.filter((row) => [row.item_code, row.description, row.order_id, row.brand, row.vendor]
-      .some((value) => String(value ?? "").toLowerCase().includes(query)))
+    return rows.filter((row) => {
+      if (eudrFilter && row.eudr_status !== eudrFilter) return false;
+      const readiness = row.ready_to_ship ? "ready" : "not_ready";
+      if (readinessFilter && readiness !== readinessFilter) return false;
+
+      return [row.item_code, row.description, row.order_id, row.brand, row.vendor]
+        .some((value) => String(value ?? "").toLowerCase().includes(query));
+    })
       .sort((a, b) => a.item_code.localeCompare(b.item_code, undefined, { numeric: true })
         || a.order_id.localeCompare(b.order_id, undefined, { numeric: true }));
-  }, [rows, search]);
+  }, [rows, search, eudrFilter, readinessFilter]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const first = (currentPage - 1) * PAGE_SIZE;
@@ -98,6 +106,25 @@ export default function GoodsReadyToShip() {
             <label className="form-label small mb-1" htmlFor="goods-ready-search">Find an item or PO</label>
             <input id="goods-ready-search" type="search" className="form-control form-control-sm" value={search}
               onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+          </div>
+          <div>
+            <label className="form-label small mb-1" htmlFor="goods-ready-eudr-filter">EUDR Status</label>
+            <select id="goods-ready-eudr-filter" className="form-select form-select-sm" value={eudrFilter}
+              onChange={(event) => { setEudrFilter(event.target.value); setPage(1); }}>
+              <option value="">All EUDR statuses</option>
+              {Object.entries(EUDR_BADGES).map(([status, [label]]) => (
+                <option key={status} value={status}>{label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="form-label small mb-1" htmlFor="goods-ready-readiness-filter">Readiness</label>
+            <select id="goods-ready-readiness-filter" className="form-select form-select-sm" value={readinessFilter}
+              onChange={(event) => { setReadinessFilter(event.target.value); setPage(1); }}>
+              <option value="">All readiness statuses</option>
+              <option value="ready">Ready</option>
+              <option value="not_ready">Not Ready</option>
+            </select>
           </div>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={loading || Boolean(saving)}
             onClick={() => { setSaveError(""); refresh(); }}>Refresh</button>
