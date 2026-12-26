@@ -237,10 +237,6 @@ const Navbar = () => {
       );
     }
 
-    if (!isViewer && hasPermission("qc", "assign")) {
-      links.push(routeMenuItem("align-inspectors", "Align Inspectors", "/align-inspectors"));
-    }
-
     if (hasPermission("shipments", "view")) {
       links.push(routeMenuItem("shipments", "Shipments", "/shipments"));
     }
@@ -260,7 +256,6 @@ const Navbar = () => {
     hasPermission,
     isQcOnlyRole,
     isVendorAdmin,
-    isViewer,
     permissionRole,
   ]);
 
@@ -439,6 +434,10 @@ const Navbar = () => {
     if (isQcOnlyRole || isViewer) return [];
 
     const items = [];
+
+    if (hasPermission("qc", "assign")) {
+      items.push(routeMenuItem("align-inspectors", "Align Inspectors", "/align-inspectors"));
+    }
 
     if (canViewSamples) {
       items.push(

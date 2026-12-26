@@ -143,6 +143,7 @@ const { appendItemUpdateHistory } = require("../helpers/itemUpdateHistory");
 const {
   buildVendorCountryMatch,
   buildVendorFilter,
+  getVendorCountry,
   getVendorName,
   normalizeVendorDisplayList,
   normalizeVendorText,
@@ -4354,14 +4355,71 @@ exports.getQcAlignmentOptions = async (req, res) => {
   }
 };
 
+const ALIGNMENT_LIMIT_OPTIONS = new Set([10, 20, 50, 100]);
+const ALIGNMENT_REQUEST_STATUSES = new Set(["all", "unaligned", "open_request"]);
+
+const buildAlignmentOrderRow = ({
+  row,
+  progress,
+  latestRequest,
+  inspectorNameById,
+  passedItemKeys,
+}) => {
+  const qc = row.qc || null;
+  const itemCode = normalizeText(row.item?.item_code);
+  const latestInspectorId = latestRequest?.inspector?._id || latestRequest?.inspector || qc?.inspector || null;
+  const latestInspectorKey = latestInspectorId ? String(latestInspectorId) : "";
+  const latestRequestDate = toISODateString(latestRequest?.request_date || qc?.request_date) || null;
+  const latestRequestStatus = normalizeText(latestRequest?.status);
+  const latestRequestQty = latestRequest?.quantity_requested ?? qc?.quantities?.quantity_requested ?? null;
+  const hasLatestRequest = Boolean(qc?._id && (latestRequest || latestRequestDate || latestInspectorKey));
+
+  return {
+    _id: row._id,
+    order_id: row.order_id,
+    item: row.item,
+    vendor: getVendorName(row.vendor),
+    vendor_country: getVendorCountry(row.vendor),
+    brand: normalizeText(row.brand),
+    quantity: Number(row.quantity || 0),
+    passed_quantity: progress.passed_quantity,
+    open_quantity: progress.pending_inspection_quantity,
+    status: progress.status,
+    ETD: toISODateString(row.ETD) || null,
+    revised_ETD: toISODateString(row.revised_ETD) || null,
+    qc_id: qc?._id ? String(qc._id) : null,
+    has_open_request: progress.has_open_request,
+    request_type: normalizeQcRequestType(latestRequest?.request_type || qc?.request_type),
+    latest_request: hasLatestRequest
+      ? {
+          request_date: latestRequestDate,
+          request_type: normalizeQcRequestType(latestRequest?.request_type || qc?.request_type),
+          quantity_requested: Number.isFinite(Number(latestRequestQty)) ? Number(latestRequestQty) : 0,
+          status: latestRequestStatus || (progress.has_open_request ? "open" : ""),
+          inspector_id: latestInspectorKey || null,
+          inspector_name: inspectorNameById.get(latestInspectorKey) || "",
+        }
+      : null,
+    first_inspection: !passedItemKeys.has(itemCode.toLowerCase()),
+  };
+};
+
 exports.getQcAlignmentOrders = async (req, res) => {
   try {
     const pageInput = Number(req.query.page);
     const page = Number.isSafeInteger(pageInput) && pageInput > 0 ? pageInput : 1;
-    const limit = 20;
+    const limitInput = Number(req.query.limit);
+    const limit = Number.isSafeInteger(limitInput) && ALIGNMENT_LIMIT_OPTIONS.has(limitInput)
+      ? limitInput
+      : 20;
     const vendor = normalizeText(req.query.vendor);
+    const brand = normalizeText(req.query.brand);
     const po = normalizeText(req.query.order);
     const item = normalizeText(req.query.item);
+    const requestStatusInput = normalizeText(req.query.request_status).toLowerCase();
+    const requestStatus = ALIGNMENT_REQUEST_STATUSES.has(requestStatusInput)
+      ? requestStatusInput
+      : "all";
     const itemPattern = item ? new RegExp(escapeRegex(item), "i") : null;
     const countryMatch = await buildVendorCountryMatch(req.query.country);
     const baseMatch = applyDataAccessMatch(combineMongoMatches(countryMatch, {
@@ -4374,57 +4432,120 @@ exports.getQcAlignmentOrders = async (req, res) => {
     const lineMatch = combineMongoMatches(
       baseMatch,
       buildVendorFilter({ vendorName: vendor }),
+      brand ? { brand: new RegExp(`^\\s*${escapeRegex(brand)}\\s*$`, "i") } : {},
       po ? { order_id: new RegExp(escapeRegex(po), "i") } : {},
       itemPattern ? { $or: [{ "item.item_code": itemPattern }, { "item.description": itemPattern }] } : {},
     );
-    const qcFields = { "quantities.qc_passed": 1, request_type: 1 };
+    const qcLookupStages = (qcProject) => ([
+      { $lookup: {
+        from: QC.collection.name,
+        localField: "qc_record",
+        foreignField: "_id",
+        pipeline: [{ $project: qcProject }],
+        as: "linked_qc",
+      } },
+      { $lookup: {
+        from: QC.collection.name,
+        localField: "_id",
+        foreignField: "order",
+        let: { needsFallback: { $eq: [{ $size: "$linked_qc" }, 0] } },
+        pipeline: [
+          { $match: { $expr: "$$needsFallback" } },
+          { $sort: { updatedAt: -1, _id: -1 } },
+          { $limit: 1 },
+          { $project: qcProject },
+        ],
+        as: "fallback_qc",
+      } },
+      { $set: { qc: { $first: { $concatArrays: ["$linked_qc", "$fallback_qc"] } } } },
+      { $set: { open_quantity: {
+        $subtract: ["$quantity", { $max: [0, { $ifNull: ["$qc.quantities.qc_passed", 0] }] }],
+      } } },
+      { $match: { open_quantity: { $gt: 0 } } },
+    ]);
+    const qcFields = {
+      _id: 1,
+      "quantities.qc_passed": 1,
+      "quantities.quantity_requested": 1,
+      request_type: 1,
+      request_date: 1,
+      inspector: 1,
+      test_requirement_pending: 1,
+      request_history: 1,
+      inspection_record: 1,
+    };
+    const rowProject = { linked_qc: 0, fallback_qc: 0, qc_record: 0, order_date: 0 };
 
-    const [[results], vendorGroups] = await Promise.all([
-      Order.aggregate([
-        { $match: lineMatch },
-        { $project: { order_id: 1, item: 1, vendor: 1, brand: 1, quantity: 1, order_date: 1, qc_record: 1 } },
-        { $lookup: {
-          from: QC.collection.name,
-          localField: "qc_record",
-          foreignField: "_id",
-          pipeline: [{ $project: qcFields }],
-          as: "linked_qc",
-        } },
-        { $lookup: {
-          from: QC.collection.name,
-          localField: "_id",
-          foreignField: "order",
-          let: { needsFallback: { $eq: [{ $size: "$linked_qc" }, 0] } },
-          pipeline: [
-            { $match: { $expr: "$$needsFallback" } },
-            { $sort: { updatedAt: -1, _id: -1 } },
-            { $limit: 1 },
-            { $project: qcFields },
-          ],
-          as: "fallback_qc",
-        } },
-        { $set: { qc: { $first: { $concatArrays: ["$linked_qc", "$fallback_qc"] } } } },
-        { $set: { open_quantity: {
-          $subtract: ["$quantity", { $max: [0, "$qc.quantities.qc_passed"] }],
-        } } },
-        { $match: { open_quantity: { $gt: 0 } } },
-        { $facet: {
-          rows: [
-            { $sort: { order_date: -1, order_id: 1, _id: 1 } },
-            { $skip: (page - 1) * limit },
-            { $limit: limit },
-            { $project: { linked_qc: 0, fallback_qc: 0, qc_record: 0, order_date: 0 } },
-          ],
-          total: [{ $count: "count" }],
-        } },
-      ]),
+    const [optionsResult, dataResult] = await Promise.all([
       Order.aggregate([
         { $match: baseMatch },
-        { $group: { _id: "$vendor" } },
+        { $project: { vendor: 1, brand: 1, quantity: 1, qc_record: 1 } },
+        ...qcLookupStages({ "quantities.qc_passed": 1 }),
+        { $facet: {
+          vendors: [{ $group: { _id: "$vendor" } }],
+          brands: [{ $group: { _id: "$brand" } }],
+        } },
+      ]),
+      Order.aggregate([
+        { $match: lineMatch },
+        { $project: {
+          order_id: 1,
+          item: 1,
+          vendor: 1,
+          brand: 1,
+          quantity: 1,
+          ETD: 1,
+          revised_ETD: 1,
+          status: 1,
+          shipment: 1,
+          order_date: 1,
+          qc_record: 1,
+        } },
+        ...qcLookupStages(qcFields),
+        ...(requestStatus === "all"
+          ? [{ $facet: {
+              rows: [
+                { $sort: { order_date: -1, order_id: 1, _id: 1 } },
+                { $skip: (page - 1) * limit },
+                { $limit: limit },
+                { $project: rowProject },
+              ],
+              total: [{ $count: "count" }],
+            } }]
+          : [
+              { $sort: { order_date: -1, order_id: 1, _id: 1 } },
+              { $project: rowProject },
+            ]),
       ]),
     ]);
-    const { rows = [], total = [] } = results || {};
-    const itemKeys = [...new Set(rows.map((row) => normalizeText(row.item.item_code).toLowerCase()))];
+
+    const optionsFacet = optionsResult?.[0] || {};
+    let rows = [];
+    let totalRecords = 0;
+
+    if (requestStatus === "all") {
+      const facet = dataResult?.[0] || {};
+      rows = (facet.rows || []).map((row) => ({
+        row,
+        progress: deriveOrderProgress({ orderEntry: row, qcRecord: row.qc || null }),
+        latestRequest: resolveLatestRequestEntry(row.qc?.request_history),
+      }));
+      totalRecords = facet.total?.[0]?.count || 0;
+    } else {
+      const enrichedAll = (dataResult || []).map((row) => ({
+        row,
+        progress: deriveOrderProgress({ orderEntry: row, qcRecord: row.qc || null }),
+        latestRequest: resolveLatestRequestEntry(row.qc?.request_history),
+      }));
+      const filtered = enrichedAll.filter(({ progress }) => (
+        requestStatus === "open_request" ? progress.has_open_request : !progress.has_open_request
+      ));
+      totalRecords = filtered.length;
+      const start = (page - 1) * limit;
+      rows = filtered.slice(start, start + limit);
+    }
+
+    const itemKeys = [...new Set(rows.map(({ row }) => normalizeText(row.item?.item_code).toLowerCase()).filter(Boolean))];
     const [passedCodes, qcUsers] = itemKeys.length ? await Promise.all([
       QC.distinct("item.item_code", {
         "item.item_code": { $in: itemKeys.map(buildAlignmentItemPattern) },
@@ -4432,24 +4553,44 @@ exports.getQcAlignmentOrders = async (req, res) => {
       }),
       findAlignmentInspectors(),
     ]) : [[], []];
+    const inspectorNameById = new Map(
+      qcUsers.map((user) => [String(user._id), normalizeText(user.name)]),
+    );
+    const missingInspectorIds = [...new Set(
+      rows
+        .map(({ row, latestRequest }) => latestRequest?.inspector?._id || latestRequest?.inspector || row.qc?.inspector)
+        .filter((id) => id && mongoose.Types.ObjectId.isValid(String(id)) && !inspectorNameById.has(String(id)))
+        .map((id) => String(id)),
+    )];
+    if (missingInspectorIds.length > 0) {
+      const historicalUsers = await User.find({ _id: { $in: missingInspectorIds } })
+        .select("_id name")
+        .lean();
+      historicalUsers.forEach((user) => {
+        inspectorNameById.set(String(user._id), normalizeText(user.name));
+      });
+    }
+
     const passedItemKeys = new Set(passedCodes.map((code) => normalizeText(code).toLowerCase()));
     const firstInspectionPolicy = buildFirstInspectionAlignmentPolicy({
       qcUsers,
       allowedUserIds: process.env.first_inspection_allowed_users,
     });
-    const totalRecords = total[0]?.count || 0;
+    const brands = [...new Set(
+      (optionsFacet.brands || []).map((group) => normalizeText(group?._id)).filter(Boolean),
+    )].sort((a, b) => a.localeCompare(b));
 
     res.set("Cache-Control", "private, no-store");
     return res.json({
-      data: rows.map(({ qc, ...row }) => ({
-        ...row,
-        vendor: getVendorName(row.vendor),
-        request_type: qc?.request_type,
-        first_inspection: !passedItemKeys.has(normalizeText(row.item.item_code).toLowerCase()),
+      data: rows.map((entry) => buildAlignmentOrderRow({
+        ...entry,
+        inspectorNameById,
+        passedItemKeys,
       })),
-      vendors: normalizeVendorDisplayList(vendorGroups.map((group) => group._id)),
-      inspectors: qcUsers.map(({ _id, name }) => ({ _id, name })),
-      first_inspection_inspectors: firstInspectionPolicy.inspectors.map(({ _id }) => _id),
+      vendors: normalizeVendorDisplayList((optionsFacet.vendors || []).map((group) => group._id)),
+      brands,
+      inspectors: qcUsers.map(({ _id, name }) => ({ _id: String(_id), name })),
+      first_inspection_inspectors: firstInspectionPolicy.inspectors.map(({ _id }) => String(_id)),
       first_inspection_message: firstInspectionPolicy.message,
       pagination: { page, limit, totalRecords, totalPages: Math.max(1, Math.ceil(totalRecords / limit)) },
     });
