@@ -216,6 +216,9 @@ const Navbar = () => {
     if (isQcOnlyRole) {
       return [
         routeMenuItem("qc", "QC", "/qc"),
+        ...(canViewOrderPages
+          ? [routeMenuItem("goods-ready-to-ship", "Goods Ready to Ship", "/goods-ready-to-ship")]
+          : []),
         ...(canAccessOmsAssistant
           ? [routeMenuItem("oms-assistant", "OMS Assistant", "/oms-assistant")]
           : []),
@@ -253,6 +256,7 @@ const Navbar = () => {
   }, [
     canAccessOmsAssistant,
     canAccessQc,
+    canViewOrderPages,
     hasPermission,
     isQcOnlyRole,
     isVendorAdmin,

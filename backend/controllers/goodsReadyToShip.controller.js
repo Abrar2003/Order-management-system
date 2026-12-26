@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Order = require("../models/order.model");
 const { deriveOrderProgress } = require("../helpers/orderStatus");
+const { normalizeUserRoleKey } = require("../helpers/userRole");
 const { getVendorName } = require("../helpers/vendorRef");
 const { classifyHsn } = require("../services/containerEudr.service");
 const {
@@ -72,6 +73,10 @@ exports.list = async (req, res) => {
 };
 
 exports.update = async (req, res) => {
+  if (normalizeUserRoleKey(req.user?.role) === "qc") {
+    return res.status(403).json({ message: "QC users have read-only access to Goods Ready to Ship." });
+  }
+
   const { id } = req.params;
   const { ready_to_ship: ready, readiness_revision: revision, ...expected } = req.body ?? {};
   if (!mongoose.isObjectIdOrHexString(id) || typeof ready !== "boolean"

@@ -5,6 +5,8 @@ const express = require("express");
 const mongoose = require("mongoose");
 const replicaSet = require("./helpers/labelReplicaSet");
 const { signAccessToken } = require("../services/authToken.service");
+const { userHasPermission } = require("../services/permission.service");
+const RolePermission = require("../models/rolePermission.model");
 const ordersRouter = require("../routers/orders.routes");
 
 test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh QC and HSN data", { timeout: 45000 }, async (t) => {
@@ -17,6 +19,7 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
   const vendor = { vendor_id: id(), name: "Vendor A" };
   const staff = { _id: id(), role: "admin", name: "Shipping Staff", allowed_vendors: ["all"] };
   const viewer = { _id: id(), role: "viewer", name: "Viewer", allowed_brands: [brand._id], allowed_vendors: [vendor.name] };
+  const qcUser = { ...viewer, _id: id(), role: "QC", name: "QC Inspector" };
   const order = (po, item, shipment = [], overrides = {}) => ({
     _id: id(), order_id: po, item: { item_code: item }, brand: brand.name, vendor,
     quantity: 100, shipment, qc_record: id(), ...overrides,
@@ -31,7 +34,8 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
   const orders = [first, second, missing, exempt, hidden, shipped, archived];
 
   await db.collection("brands").insertOne(brand);
-  await db.collection("users").insertMany([staff, viewer]);
+  await db.collection("users").insertMany([staff, viewer, qcUser]);
+  await RolePermission.collection.insertOne({ role: "qc", permissions: { shipments: { edit: true } } });
   await db.collection("orders").insertMany(orders);
   await db.collection("qcs").insertMany(orders.map((row) => ({ _id: row.qc_record, quantities: { qc_passed: 80 } })));
   await db.collection("items").insertMany([
@@ -68,6 +72,9 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
   assert.equal(before.eudr_status, "required");
   assert.equal(missingHsn.eudr_status, "needs_hsn_review");
   assert.equal(notRequired.eudr_status, "not_required");
+  assert.deepEqual(await call(qcUser), rows);
+  assert.equal(await userHasPermission(qcUser, "shipments", "edit"), true);
+  await call(qcUser, before, true, 403);
   await call(viewer, before, true, 403);
   await call(staff, missingHsn, true, 409);
 
@@ -75,6 +82,8 @@ test("Goods Ready to Ship saves shared PO-line confirmations and requires fresh 
   assert.equal(confirmed.ready_to_ship, true);
   assert.equal(confirmed.confirmed_by, staff.name);
   assert.ok(confirmed.confirmed_at);
+  assert.equal((await call(qcUser)).find((row) => row.id === before.id).ready_to_ship, true);
+  await call(qcUser, confirmed, false, 403);
   await call(staff, before, false, 409);
   const shared = await call(viewer);
   assert.equal(shared.find((row) => row.id === before.id).ready_to_ship, true);

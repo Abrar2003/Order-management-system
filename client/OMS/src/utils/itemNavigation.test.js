@@ -23,8 +23,8 @@ test("archived POs open linked inspection history for all permitted roles", () =
   }
 });
 
-test("QC page allowlist admits item viewing and keeps Orders and item history blocked", () => {
-  for (const path of ["/items", "/items/ABC/details?vendor=123", "/qc/123", "/qc/123/inspection-report"]) {
+test("QC page allowlist admits item and shipping readiness views and keeps other Orders pages blocked", () => {
+  for (const path of ["/goods-ready-to-ship", "/items", "/items/ABC/details?vendor=123", "/qc/123", "/qc/123/inspection-report"]) {
     assert.equal(isQcAllowedPagePath(path), true, path);
   }
   for (const path of ["/orders", "/all-orders", "/items/ABC/orders-history", "/items/ABC/edit"]) {

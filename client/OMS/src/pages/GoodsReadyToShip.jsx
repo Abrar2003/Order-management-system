@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import api from "../api/axios";
 import { usePermissions } from "../auth/PermissionContext";
-import { hasShipmentEditRole } from "../auth/permissions";
+import { hasShipmentEditRole, isQcOnlyUserRole } from "../auth/permissions";
 import Navbar from "../components/Navbar";
 import { formatDateTimeIST } from "../utils/date";
 
@@ -15,7 +15,7 @@ const EUDR_BADGES = {
 
 export default function GoodsReadyToShip() {
   const { hasPermission, role } = usePermissions();
-  const canEdit = hasPermission("shipments", "edit") || hasShipmentEditRole(role);
+  const canEdit = !isQcOnlyUserRole(role) && (hasPermission("shipments", "edit") || hasShipmentEditRole(role));
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);

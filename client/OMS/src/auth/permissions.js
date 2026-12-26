@@ -83,6 +83,7 @@ export const hasShipmentEditRole = (role) =>
 export const isQcAllowedPagePath = (path = "") => {
   const pathname = String(path || "").trim().split(/[?#]/)[0] || "/";
   if (pathname === "/qc") return true;
+  if (pathname === "/goods-ready-to-ship") return true;
   if (pathname === "/items") return true;
   if (/^\/items\/[^/]+\/details$/.test(pathname)) return true;
   if (pathname === "/employee-report") return true;
