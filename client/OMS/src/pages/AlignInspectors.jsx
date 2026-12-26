@@ -69,7 +69,14 @@ const getStatusBadgeClass = (status) => {
 
 function AlignmentRow({ order, inspectors, unavailableMessage, onAlign }) {
   const [inspector, setInspector] = useState("");
+  const [draftQuantity, setDraftQuantity] = useState(null);
   const itemCode = order.item?.item_code || "N/A";
+  const openQuantity = Number(order.open_quantity);
+  const requestQuantity = draftQuantity ?? String(openQuantity);
+  const parsedQuantity = Number(requestQuantity);
+  const validQuantity = requestQuantity !== "" && Number.isFinite(parsedQuantity)
+    && parsedQuantity >= 0 && parsedQuantity <= openQuantity;
+  const quantityErrorId = `alignment-quantity-error-${order._id}`;
   const selectedInspector = inspectors.some(({ _id }) => String(_id) === inspector)
     ? inspector
     : "";
@@ -78,6 +85,8 @@ function AlignmentRow({ order, inspectors, unavailableMessage, onAlign }) {
   const etdLabel = order.revised_ETD
     ? formatDateDDMMYYYY(order.revised_ETD, "N/A")
     : formatDateDDMMYYYY(order.ETD, "N/A");
+  const delayDays = order.delay_days;
+  const daysUntilEtd = order.days_until_etd;
 
   return (
     <tr>
@@ -119,11 +128,21 @@ function AlignmentRow({ order, inspectors, unavailableMessage, onAlign }) {
         )}
       </td>
       <td data-label="Brand">{order.brand || "—"}</td>
+      <td data-label="Order Date" className="text-nowrap">
+        {formatDateDDMMYYYY(order.order_date, "—")}
+      </td>
       <td data-label="ETD" className="text-nowrap">
         <div>{etdLabel}</div>
         {order.revised_ETD && (
           <div className="small text-secondary">
             Revised{order.ETD ? ` (orig ${formatDateDDMMYYYY(order.ETD, "N/A")})` : ""}
+          </div>
+        )}
+        {delayDays > 0 ? (
+          <div className="small fw-semibold text-danger">{delayDays} {delayDays === 1 ? "day" : "days"} overdue</div>
+        ) : Number.isInteger(daysUntilEtd) && (
+          <div className="small text-secondary">
+            {daysUntilEtd === 0 ? "Due today" : `${daysUntilEtd} ${daysUntilEtd === 1 ? "day" : "days"} left`}
           </div>
         )}
       </td>
@@ -175,13 +194,31 @@ function AlignmentRow({ order, inspectors, unavailableMessage, onAlign }) {
           <div className="small text-secondary mt-1">{unavailableMessage}</div>
         )}
       </td>
+      <td data-label="Request Qty">
+        <input
+          type="number"
+          className={`form-control form-control-sm${validQuantity ? "" : " is-invalid"}`}
+          style={{ minWidth: "6rem" }}
+          aria-label={`Request quantity for ${itemCode} on PO ${order.order_id}`}
+          aria-invalid={!validQuantity}
+          aria-describedby={validQuantity ? undefined : quantityErrorId}
+          min="0"
+          max={openQuantity}
+          step="any"
+          value={requestQuantity}
+          onChange={(event) => setDraftQuantity(event.target.value)}
+        />
+        {!validQuantity && (
+          <div id={quantityErrorId} className="invalid-feedback">Enter a quantity from 0 to {openQuantity}.</div>
+        )}
+      </td>
       <td data-label="Action">
         <button
           type="button"
           className="btn btn-primary btn-sm text-nowrap"
-          disabled={!selectedInspector}
+          disabled={!selectedInspector || !validQuantity}
           title={hasOpenRequest ? "Raise a new request or transfer the existing one in the modal" : "Align inspector for this PO line"}
-          onClick={() => onAlign({ order, inspector: selectedInspector })}
+          onClick={() => onAlign({ order, inspector: selectedInspector, requestQuantity })}
         >
           {hasOpenRequest ? "New request" : "Align"}
         </button>
@@ -469,17 +506,19 @@ export default function AlignInspectors() {
                       <th scope="col">Item Code</th>
                       <th scope="col">Vendor</th>
                       <th scope="col">Brand</th>
+                      <th scope="col" className="text-nowrap">Order Date</th>
                       <th scope="col">ETD</th>
                       <th scope="col">Quantities</th>
                       <th scope="col">Current QC</th>
                       <th scope="col">Inspector</th>
+                      <th scope="col" className="text-nowrap">Request Qty</th>
                       <th scope="col">Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {!rows.length && (
                       <tr className="responsive-card-table-empty-row">
-                        <td colSpan={9} className="text-center py-4 text-secondary">
+                        <td colSpan={11} className="text-center py-4 text-secondary">
                           No matching PO lines open for inspection.
                         </td>
                       </tr>
@@ -549,7 +588,7 @@ export default function AlignInspectors() {
         <AlignQcModal
           order={alignment.order}
           initialInspector={alignment.inspector}
-          initialQuantityRequested={alignment.order.open_quantity}
+          initialQuantityRequested={alignment.requestQuantity}
           initialRequestType={alignment.order.request_type}
           openQuantity={alignment.order.open_quantity}
           onClose={() => setAlignment(null)}

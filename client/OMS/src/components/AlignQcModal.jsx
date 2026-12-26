@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "../api/axios";
 import {
@@ -48,6 +48,7 @@ const AlignQCModal = ({
   openQuantity = null,
 }) => {
   const navigate = useNavigate();
+  const requestQuantityId = useId();
   const user = getUserFromToken();
   const normalizedRole = normalizeUserRole(user?.role);
   const isInspectionManager = normalizedRole === "inspection_manager";
@@ -476,8 +477,9 @@ const AlignQCModal = ({
             </div>
 
             <div>
-              <label className="form-label">Quantity Requested</label>
+              <label className="form-label" htmlFor={requestQuantityId}>Quantity Requested</label>
               <input
+                id={requestQuantityId}
                 type="number"
                 className="form-control"
                 value={quantityRequested}
@@ -488,6 +490,8 @@ const AlignQCModal = ({
                   }
                 }}
                 min="0"
+                max={effectiveOpenQuantity}
+                step="any"
                 disabled={submitting}
               />
               {requestType === "AQL" && (

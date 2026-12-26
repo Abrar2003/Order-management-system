@@ -49,6 +49,7 @@ const {
   getOpenIntent,
 } = require("../services/qcImageUploadIntent.service");
 const {
+  APP_DATE_TIMEZONE,
   formatDateOnlyDDMMYYYY,
   parseDateOnly,
   toDateOnlyIso,
@@ -4373,10 +4374,12 @@ const buildAlignmentOrderRow = ({
   const latestRequestStatus = normalizeText(latestRequest?.status);
   const latestRequestQty = latestRequest?.quantity_requested ?? qc?.quantities?.quantity_requested ?? null;
   const hasLatestRequest = Boolean(qc?._id && (latestRequest || latestRequestDate || latestInspectorKey));
+  const daysSinceEtd = row.days_since_etd;
 
   return {
     _id: row._id,
     order_id: row.order_id,
+    order_date: toISODateString(row.order_date) || null,
     item: row.item,
     vendor: getVendorName(row.vendor),
     vendor_country: getVendorCountry(row.vendor),
@@ -4387,6 +4390,8 @@ const buildAlignmentOrderRow = ({
     status: progress.status,
     ETD: toISODateString(row.ETD) || null,
     revised_ETD: toISODateString(row.revised_ETD) || null,
+    days_until_etd: Number.isInteger(daysSinceEtd) ? Math.max(0, -daysSinceEtd) : null,
+    delay_days: Number.isInteger(daysSinceEtd) ? Math.max(0, daysSinceEtd) : null,
     qc_id: qc?._id ? String(qc._id) : null,
     has_open_request: progress.has_open_request,
     request_type: normalizeQcRequestType(latestRequest?.request_type || qc?.request_type),
@@ -4474,7 +4479,9 @@ exports.getQcAlignmentOrders = async (req, res) => {
       request_history: 1,
       inspection_record: 1,
     };
-    const rowProject = { linked_qc: 0, fallback_qc: 0, qc_record: 0, order_date: 0 };
+    const rowProject = { linked_qc: 0, fallback_qc: 0, qc_record: 0 };
+    const toEtdDate = (input) => ({ $convert: { input, to: "date", onError: null, onNull: null } });
+    const sortByEtd = { $sort: { days_since_etd: -1, order_date: -1, order_id: 1, _id: 1 } };
 
     const [optionsResult, dataResult] = await Promise.all([
       Order.aggregate([
@@ -4502,10 +4509,16 @@ exports.getQcAlignmentOrders = async (req, res) => {
           qc_record: 1,
         } },
         ...qcLookupStages(qcFields),
+        { $set: { days_since_etd: { $dateDiff: {
+          startDate: { $ifNull: [toEtdDate("$revised_ETD"), toEtdDate("$ETD")] },
+          endDate: "$$NOW",
+          unit: "day",
+          timezone: APP_DATE_TIMEZONE,
+        } } } },
         ...(requestStatus === "all"
           ? [{ $facet: {
               rows: [
-                { $sort: { order_date: -1, order_id: 1, _id: 1 } },
+                sortByEtd,
                 { $skip: (page - 1) * limit },
                 { $limit: limit },
                 { $project: rowProject },
@@ -4513,7 +4526,7 @@ exports.getQcAlignmentOrders = async (req, res) => {
               total: [{ $count: "count" }],
             } }]
           : [
-              { $sort: { order_date: -1, order_id: 1, _id: 1 } },
+              sortByEtd,
               { $project: rowProject },
             ]),
       ]),

@@ -31,24 +31,28 @@ test("getQcAlignmentOrders returns open-only filter options, request status filt
   const openLineUnaligned = {
     _id: "ord-1",
     order_id: "PO-101",
+    order_date: new Date("2026-11-20T00:00:00Z"),
     item: { item_code: "ITEM-NEW", description: "New table" },
     vendor: { name: "Alpha Exports", country: "India" },
     brand: "By Boo",
     quantity: 20,
     ETD: new Date("2026-12-20T00:00:00Z"),
     revised_ETD: new Date("2026-12-28T00:00:00Z"),
+    days_since_etd: -3,
     status: "Pending",
     qc: null,
   };
   const openLineRequested = {
     _id: "ord-2",
     order_id: "PO-102",
+    order_date: new Date("2026-12-01T00:00:00Z"),
     item: { item_code: "ITEM-PASS", description: "Repeat chair" },
     vendor: { name: "Beta Woods", country: "India" },
     brand: "Eleonora",
     quantity: 10,
     ETD: new Date("2026-12-22T00:00:00Z"),
     revised_ETD: null,
+    days_since_etd: 3,
     status: "Partial Shipped",
     qc: {
       _id: "qc-2",
@@ -119,12 +123,19 @@ test("getQcAlignmentOrders returns open-only filter options, request status filt
   // Verify the options aggregation filters out lines with open_quantity <= 0
   const optionsPipeline = pipelines.find((pipeline) => pipeline.some((stage) => stage.$facet?.vendors));
   assert.ok(optionsPipeline.some((stage) => stage.$match?.open_quantity?.$gt === 0));
+  const dataPipeline = pipelines.find((pipeline) => pipeline.some((stage) => stage.$facet?.rows));
+  const pageStages = dataPipeline.find((stage) => stage.$facet?.rows).$facet.rows;
+  assert.equal(pageStages[0].$sort.days_since_etd, -1);
+  assert.equal(pageStages[1].$skip, 0);
 
   const [newRow, repeatRow] = allRes.body.data;
   assert.equal(newRow.first_inspection, true);
   assert.equal(newRow.has_open_request, false);
   assert.equal(newRow.vendor_country, "India");
+  assert.equal(newRow.order_date, "2026-11-20");
   assert.equal(newRow.revised_ETD, "2026-12-28");
+  assert.equal(newRow.days_until_etd, 3);
+  assert.equal(newRow.delay_days, 0);
   assert.equal(newRow.latest_request, null);
 
   assert.equal(repeatRow.first_inspection, false);
@@ -133,6 +144,8 @@ test("getQcAlignmentOrders returns open-only filter options, request status filt
   assert.equal(repeatRow.open_quantity, 6);
   assert.equal(repeatRow.qc_id, "qc-2");
   assert.equal(repeatRow.request_type, "AQL");
+  assert.equal(repeatRow.days_until_etd, 0);
+  assert.equal(repeatRow.delay_days, 3);
   assert.equal(repeatRow.latest_request.inspector_name, "Former QC");
 
   const openOnlyRes = createResponse();
