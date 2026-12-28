@@ -2490,7 +2490,9 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
 
       try {
         setDeletingInspectionId(String(recordId));
-        const { data: deletion } = await api.delete(`/qc/${id}/inspection-record/${recordId}`);
+        const { data: deletion } = await api.delete(`/qc/${id}/inspection-record/${recordId}`, {
+          timeout: 20_000,
+        });
         if (activeQcId.current !== id) return;
         qcDetailsRequestRef.current?.abort();
         qcTestsRequestRef.current?.abort();
@@ -2517,10 +2519,12 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
         });
         await Promise.all([fetchQcDetails(), fetchQcTests()]);
       } catch (err) {
+        if (activeQcId.current !== id) return;
         console.error(err);
         alert(
-          err?.response?.data?.message
-            || "Failed to delete inspection record.",
+          err?.code === "ECONNABORTED"
+            ? "The server did not confirm the deletion. Refresh to check the request before trying again."
+            : err?.response?.data?.message || "Failed to delete inspection record.",
         );
       } finally {
         setDeletingInspectionId("");

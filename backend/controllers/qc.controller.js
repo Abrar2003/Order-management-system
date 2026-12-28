@@ -14975,7 +14975,7 @@ const deleteInspectionRecord = async (req, res) => {
     }
 
     const qcId = String(req.params.id || "").trim();
-    const recordId = String(req.params.recordId || "").trim();
+    const recordId = String(req.params.recordId || "").trim().toLowerCase();
 
     if (!mongoose.Types.ObjectId.isValid(qcId)) {
       return res.status(400).json({ message: "Invalid QC id" });
@@ -14994,29 +14994,29 @@ const deleteInspectionRecord = async (req, res) => {
       return res.status(404).json({ message: "QC record not found" });
     }
 
-    const inspection = await Inspection.findOne({
-      _id: recordId,
-      qc: qc._id,
-    });
+    const existingInspectionDocs = await Inspection.find({ qc: qc._id })
+      .select(
+        "inspection_date requested_date createdAt inspector labels_added request_history_id checked passed rejected vendor_requested vendor_offered label_ranges goods_not_ready status barcode master_barcode inner_barcode packed_size finishing branding remarks cbm test_requirement_pending aql_passed request_type pending_after kd",
+      )
+      .lean();
+    const inspection = existingInspectionDocs.find((entry) => String(entry._id) === recordId);
     if (!inspection) {
       return res.status(404).json({ message: "Inspection record not found" });
     }
-    const existingInspectionDocs = await Inspection.find({ qc: qc._id }).lean();
     const beforeQcSnapshot = buildQcEditLogSnapshot(qc.toObject(), existingInspectionDocs);
     const orderRecord = qc.order;
     const beforeOrderSnapshot = buildOrderAuditSnapshotForQc(orderRecord);
 
-    const remainingInspections = await Inspection.find({
-      qc: qc._id,
-      _id: { $ne: inspection._id },
-    })
-      .select(
-        "inspection_date requested_date createdAt inspector labels_added request_history_id checked passed rejected vendor_requested vendor_offered label_ranges goods_not_ready status barcode master_barcode inner_barcode packed_size finishing branding remarks cbm test_requirement_pending aql_passed request_type",
-      )
-      .lean();
-
+    const remainingInspections = existingInspectionDocs.filter((entry) => entry !== inspection);
     qc.inspection_record = remainingInspections.map((entry) => entry._id);
-    const requestHistoryId = String(inspection?.request_history_id || "");
+    let requestHistoryId = String(inspection.request_history_id || "");
+    if (!requestHistoryId) {
+      // Match legacy rows the same way the timeline does, only when the association is unique.
+      const matches = (qc.request_history || []).filter((entry) =>
+        getInspectionRecordsForRequestEntry(existingInspectionDocs, entry).includes(inspection),
+      );
+      if (matches.length === 1) requestHistoryId = String(matches[0]._id);
+    }
     const removeRequest = requestHistoryId && !remainingInspections.some((entry) => String(entry.request_history_id || "") === requestHistoryId);
     const deletedRequestHistoryId = removeRequest ? requestHistoryId : null;
     if (deletedRequestHistoryId && Array.isArray(qc.request_history)) {
@@ -15109,7 +15109,12 @@ const deleteInspectionRecord = async (req, res) => {
       qcDoc: qc,
     });
 
-    await recalculateInspectorUsedLabels([inspection.inspector]);
+    if (inspection.inspector && (inspection.labels_added?.length || await Inspector.exists({
+      user: inspection.inspector,
+      "label_used_history.inspection_record": inspection._id,
+    }))) {
+      await recalculateInspectorUsedLabels([inspection.inspector]);
+    }
 
     const deleted = {
       deleted_inspection_record_id: String(inspection._id),

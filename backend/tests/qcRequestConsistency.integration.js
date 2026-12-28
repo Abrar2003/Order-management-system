@@ -5,6 +5,7 @@ const replicaSet = require("./helpers/labelReplicaSet");
 const Order = require("../models/order.model");
 const QC = require("../models/qc.model");
 const Inspection = require("../models/inspection.model");
+const Inspector = require("../models/inspector.model");
 const Item = require("../models/item.model");
 const User = require("../models/user.model");
 const Vendor = require("../models/vendor.model");
@@ -144,6 +145,73 @@ test("QC request identity and deletion on a disposable MongoDB replica set", asy
       assert.deepEqual(detail.body.data.inspection_record.map(({ _id }) => String(_id)), [String(inspections[1]._id)]);
       assert.equal(String(detail.body.data.latest_request_history_id), String(history[0]._id));
     }
+  });
+
+  await t.test("deleting a pending inspection with no labels skips the inspector label history rebuild", async (subtest) => {
+    const { qcId, inspections, history } = await seedQc({ requests: 2, links: [0, 1] });
+    await Inspection.collection.updateOne({ _id: inspections[0]._id }, {
+      $set: { status: "Inspection Done", checked: 6, passed: 5, rejected: 1, vendor_offered: 6, labels_added: [101] },
+    });
+    await Inspector.collection.insertOne({ user: assigned._id });
+    const saveInspector = subtest.mock.method(Inspector.prototype, "save", async () => {
+      throw new Error("Unexpected label history rebuild");
+    });
+    subtest.mock.method(console, "error", () => {});
+
+    const result = await remove(inspections[1]);
+    assert.equal(result.statusCode, 200, result.body?.message);
+    assert.equal(saveInspector.mock.callCount(), 0);
+    assert.equal(result.body.deleted_request_history_id, String(history[1]._id));
+
+    const detail = await read(qcId);
+    assert.equal(detail.statusCode, 200, detail.body?.message);
+    assert.deepEqual(detail.body.data.inspection_record.map(({ _id }) => String(_id)), [String(inspections[0]._id)]);
+    assert.equal(String(detail.body.data.latest_request_history_id), String(history[0]._id));
+    assert.equal(detail.body.data.quantities.qc_passed, 5);
+    assert.deepEqual(detail.body.data.labels, [101]);
+  });
+
+  await t.test("deleting an inspection removes its entry from the inspector label history", async () => {
+    for (const labelsAdded of [[102], []]) {
+      const { inspections: [inspection] } = await seedQc();
+      await Inspection.collection.updateOne({ _id: inspection._id }, { $set: { labels_added: labelsAdded } });
+      await Inspector.collection.updateOne({ user: assigned._id }, {
+        $set: {
+          used_labels: [102],
+          label_used_history: [{ _id: oid(), inspection_record: inspection._id, qc: inspection.qc, labels: [102] }],
+        },
+      });
+
+      const result = await remove(inspection);
+      assert.equal(result.statusCode, 200, result.body?.message);
+      const inspector = await Inspector.findOne({ user: assigned._id }).lean();
+      assert.deepEqual(inspector.used_labels, []);
+      assert.deepEqual(inspector.label_used_history, []);
+    }
+  });
+
+  await t.test("deleting an unlinked inspection removes its uniquely matched legacy request", async () => {
+    const { qcId, inspections, history } = await seedQc({ requests: 2, links: [0, 1] });
+    await Inspection.collection.updateOne({ _id: inspections[1]._id }, { $unset: { request_history_id: "" } });
+
+    const result = await remove(inspections[1]);
+    assert.equal(result.statusCode, 200, result.body?.message);
+    assert.equal(result.body.deleted_request_history_id, String(history[1]._id));
+
+    const detail = await read(qcId);
+    assert.equal(detail.statusCode, 200, detail.body?.message);
+    assert.deepEqual(detail.body.data.request_history.map(({ _id }) => String(_id)), [String(history[0]._id)]);
+  });
+
+  await t.test("deleting an unlinked inspection preserves requests when the legacy match is ambiguous", async () => {
+    const { qcId, inspections } = await seedQc({ requests: 2, links: [1] });
+    await Inspection.collection.updateOne({ _id: inspections[0]._id }, { $unset: { request_history_id: "" } });
+    await QC.collection.updateOne({ _id: qcId }, { $set: { "request_history.0.inspector": assigned._id } });
+
+    const result = await remove(inspections[0]);
+    assert.equal(result.statusCode, 200, result.body?.message);
+    assert.equal(result.body.deleted_request_history_id, null);
+    assert.equal((await read(qcId)).body.data.request_history.length, 2);
   });
 
   await t.test("deleting the last inspection preserves existing shipment status and CBM", async () => {
