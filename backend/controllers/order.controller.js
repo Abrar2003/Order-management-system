@@ -5,10 +5,12 @@ const { createHash } = require("node:crypto");
 const Order = require("../models/order.model");
 const Vendor = require("../models/vendor.model");
 const referenceDocuments = require("../services/orderReferenceDocuments.service");
+const containerDocuments = require("../services/containerDocuments.service");
 const QC = require("../models/qc.model");
 const Inspection = require("../models/inspection.model");
 const Item = require("../models/item.model");
 const Sample = require("../models/sample.model");
+const ContainerDocument = require("../models/containerDocument.model");
 const { shipmentMilliCft } = require("../helpers/timberCft");
 const { eudrNeeded, applyShipmentWoodMetadata } = require("../helpers/shipmentEudr");
 const {
@@ -4527,6 +4529,10 @@ const getContainerDataset = async ({
     if (itemKey) existingGroup.itemKeySet.add(itemKey);
     existingGroup.item_details?.push({
       shipment_id: row.shipment_id,
+      shipment_key: mongoose.isObjectIdOrHexString(row.shipment_id)
+        ? containerDocuments.shipmentKey(row.line_type === "sample" ? "sample" : "order", row._id, row.shipment_id)
+        : null,
+      order_id: row.line_type === "sample" ? null : row.order_id,
       item_code: row.item_code,
       hs_code: row.hs_code ?? null,
       eudr_match: classifyHsn(row.hs_code) === "required",
@@ -11473,6 +11479,21 @@ exports.getContainersDb = async (req, res) => {
       includeItemDetails: req.query.include_item_details === "true",
       user: req.user,
     });
+    if (req.query.include_item_details === "true") {
+      const shipmentKeys = containerData.rows.flatMap((row) =>
+        row.item_details.map((item) => item.shipment_key).filter(Boolean),
+      );
+      const documents = await containerDocuments.listFilesByShipment(shipmentKeys);
+      for (const row of containerData.rows) {
+        const uniqueFiles = new Map();
+        for (const item of row.item_details) {
+          for (const file of documents.get(item.shipment_key) || []) {
+            uniqueFiles.set(`${file.id}/${file.kind}/${file.version}`, { ...file, shipment_key: item.shipment_key });
+          }
+        }
+        row.documents = [...uniqueFiles.values()].sort((a, b) => b.uploaded_at - a.uploaded_at);
+      }
+    }
 
     const includeEudrStatus = req.query.include_eudr_status === "true";
     let chainLookupUnavailable = false;
@@ -11591,6 +11612,88 @@ exports.exportWeeklyContainerReport = async (req, res) => {
   }
 };
 
+exports.uploadContainerDocuments = async (req, res) => {
+  try {
+    const container = String(req.body?.current_container || "").trim();
+    let shipmentIds;
+    try {
+      shipmentIds = JSON.parse(req.body?.shipment_ids);
+    } catch {
+      return res.status(400).json({ message: "Select the shipments for these documents." });
+    }
+    if (!container || !Array.isArray(shipmentIds) || !shipmentIds.length ||
+        !shipmentIds.every((id) => typeof id === "string" && mongoose.isObjectIdOrHexString(id))) {
+      return res.status(400).json({ message: "Select the shipments for these documents." });
+    }
+    if (!Object.keys(req.files || {}).length) {
+      return res.status(400).json({ message: "Choose an invoice or packing list to upload." });
+    }
+
+    const requestedIds = new Set(shipmentIds.map((id) => id.toLowerCase()));
+    const match = {
+      shipment: { $elemMatch: {
+        _id: { $in: [...requestedIds] },
+        container: { $regex: `^${escapeRegex(container)}$`, $options: "i" },
+      } },
+    };
+    const [orders, samples] = await Promise.all([
+      Order.find(applyDataAccessMatch({ ...ACTIVE_ORDER_MATCH, ...match }, req.user))
+        .select("shipment._id shipment.container").lean(),
+      Sample.find(applyDataAccessMatch(match, req.user, { vendorFields: ["vendor"] }))
+        .select("shipment._id shipment.container").lean(),
+    ]);
+    const matchingIds = new Set();
+    const shipmentKeys = [];
+    const containerKey = container.toLowerCase();
+    for (const [type, records] of [["order", orders], ["sample", samples]]) {
+      for (const record of records) {
+        for (const entry of record.shipment) {
+          const id = String(entry._id);
+          if (entry.container?.trim().toLowerCase() !== containerKey || !requestedIds.has(id)) continue;
+          matchingIds.add(id);
+          shipmentKeys.push(containerDocuments.shipmentKey(type, record._id, id));
+        }
+      }
+    }
+    if (matchingIds.size !== requestedIds.size) {
+      return res.status(404).json({ message: "One or more shipment records were not found in this container." });
+    }
+    await containerDocuments.saveFiles(req.files, shipmentKeys, req.user._id);
+    return res.status(204).end();
+  } catch (error) {
+    if (!error.statusCode || error.statusCode >= 500) console.error("Container document upload failed:", error);
+    return res.status(error.statusCode || 502).json({
+      message: error.statusCode ? error.message : "Could not save container documents. Retry the upload.",
+    });
+  }
+};
+
+exports.downloadContainerDocument = async (req, res) => {
+  try {
+    const { id, kind, key } = req.params;
+    const notFound = () => res.status(404).json({ message: "Container document was not found." });
+    const [type, parentId, shipmentId] = key.split(":");
+    if (!/^(order|sample):[a-f0-9]{24}:[a-f0-9]{24}$/.test(key)) return notFound();
+
+    const match = { _id: parentId, "shipment._id": shipmentId };
+    const [batch, parent] = await Promise.all([
+      ContainerDocument.findOne({ _id: id, shipment_keys: key }).lean(),
+      type === "sample"
+        ? Sample.exists(applyDataAccessMatch(match, req.user, { vendorFields: ["vendor"] }))
+        : Order.exists(applyDataAccessMatch({ ...ACTIVE_ORDER_MATCH, ...match }, req.user)),
+    ]);
+    const file = batch?.files.find((entry) => entry.kind === kind);
+    if (file && parent) {
+      const url = await containerDocuments.getDownloadUrl(containerDocuments.getFileForShipment(batch, file, key));
+      return res.set("Cache-Control", "private, no-store").redirect(302, url);
+    }
+    return notFound();
+  } catch (error) {
+    console.error("Container document download failed:", error);
+    return res.status(502).json({ message: "Could not download the container document." });
+  }
+};
+
 exports.updateContainer = async (req, res) => {
   try {
     const currentContainer = normalizeFilterValue(req.body?.current_container);
@@ -11652,7 +11755,8 @@ exports.updateContainer = async (req, res) => {
     const updatedAt = new Date();
     const actor = buildAuditActor(req.user);
     const currentContainerKey = currentContainer.toLowerCase();
-    const updateShipmentEntries = (parentDoc) => {
+    const shipmentKeys = [];
+    const updateShipmentEntries = (parentDoc, type) => {
       let count = 0;
       (Array.isArray(parentDoc?.shipment) ? parentDoc.shipment : []).forEach(
         (entry) => {
@@ -11666,6 +11770,7 @@ exports.updateContainer = async (req, res) => {
             updated_at: updatedAt,
             updated_by: actor,
           });
+          shipmentKeys.push(containerDocuments.shipmentKey(type, parentDoc._id, entry._id));
           count += 1;
         },
       );
@@ -11676,7 +11781,7 @@ exports.updateContainer = async (req, res) => {
     const orderUpdates = orders
       .map((orderDoc) => {
         const beforeSnapshot = buildOrderEditLogSnapshot(orderDoc);
-        const shipmentCount = updateShipmentEntries(orderDoc);
+        const shipmentCount = updateShipmentEntries(orderDoc, "order");
         return shipmentCount > 0
           ? { orderDoc, beforeSnapshot, shipmentCount }
           : null;
@@ -11685,7 +11790,7 @@ exports.updateContainer = async (req, res) => {
     const sampleUpdates = samples
       .map((sampleDoc) => ({
         sampleDoc,
-        shipmentCount: updateShipmentEntries(sampleDoc),
+        shipmentCount: updateShipmentEntries(sampleDoc, "sample"),
       }))
       .filter((entry) => entry.shipmentCount > 0);
 
@@ -11696,6 +11801,7 @@ exports.updateContainer = async (req, res) => {
       return res.status(404).json({ message: "Container records were not found" });
     }
 
+    await containerDocuments.saveFiles(req.files, shipmentKeys, req.user._id, req.body?.document_replacements);
     await Promise.all([
       ...orderUpdates.map(({ orderDoc }) => orderDoc.save()),
       ...sampleUpdates.map(({ sampleDoc }) => sampleDoc.save()),
@@ -11725,11 +11831,10 @@ exports.updateContainer = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Update Container Error:", error);
-    return res.status(500).json({
+    if (!error.statusCode || error.statusCode >= 500) console.error("Update Container Error:", error);
+    return res.status(error.statusCode || 500).json({
       success: false,
-      message: "Failed to update container records",
-      error: error.message,
+      message: error.statusCode ? error.message : "Failed to update container records",
     });
   }
 };
@@ -13161,6 +13266,7 @@ exports.finalizeOrder = async (req, res) => {
     return res.status(200).json({
       message: "Order shipment updated successfully",
       data: order,
+      shipment_id: order.shipment.at(-1)._id,
       shipping_summary: {
         total_quantity: orderQuantity,
         shipped_quantity: shippedAfter,

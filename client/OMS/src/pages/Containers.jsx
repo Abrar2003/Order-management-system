@@ -2,6 +2,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
+import ContainerDocumentUpdateFields from "../components/ContainerDocumentUpdateFields";
+import ContainerDocumentLinks from "../components/ContainerDocumentLinks";
 import SortHeaderButton from "../components/SortHeaderButton";
 import {
   getNextClientSortState,
@@ -11,6 +13,7 @@ import { formatDateDDMMYYYY, getTodayISODate, toISODateString } from "../utils/d
 import { downloadPdfResponse } from "../services/pdfExport.service";
 import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
 import { areSearchParamsEquivalent } from "../utils/searchParams";
+import { validateContainerDocuments, withContainerDocuments } from "../utils/containerDocuments";
 import { getUserFromToken } from "../auth/auth.service";
 import { hasShipmentEditRole, isQcOnlyUserRole, isViewerRole } from "../auth/permissions";
 import { usePermissions } from "../auth/PermissionContext";
@@ -166,6 +169,8 @@ const Containers = () => {
   const [expandedContainer, setExpandedContainer] = useState(null);
   const columnCount = canUpdateContainers ? 12 : 11;
   const [selectedContainer, setSelectedContainer] = useState(null);
+  const [documentSelections, setDocumentSelections] = useState({});
+  const [containerUpdateError, setContainerUpdateError] = useState("");
   const [containerUpdate, setContainerUpdate] = useState({
     container: "",
     invoice_number: "",
@@ -400,6 +405,8 @@ const Containers = () => {
 
   const handleOpenContainerUpdate = useCallback((row) => {
     setSelectedContainer(row);
+    setDocumentSelections({});
+    setContainerUpdateError("");
     setContainerUpdate({
       container: String(row?.container || "").trim(),
       invoice_number: String(row?.invoice_number || "").trim(),
@@ -415,6 +422,14 @@ const Containers = () => {
     const nextContainer = String(containerUpdate.container || "").trim();
     if (!currentContainer || !nextContainer) return;
 
+    const selections = Object.entries(documentSelections).filter(([, selection]) => selection);
+    const documentFiles = Object.fromEntries(selections.map(([field, { file }]) => [field, file]));
+    const documentError = validateContainerDocuments(documentFiles);
+    if (documentError) {
+      setContainerUpdateError(documentError);
+      return;
+    }
+
     const payload = {
       current_container: currentContainer,
       container: nextContainer,
@@ -425,17 +440,24 @@ const Containers = () => {
         if (value) payload[field] = value;
       },
     );
+    const replacements = Object.fromEntries(selections.flatMap(([field, { replacement }]) => {
+      if (!replacement) return [];
+      const { id, version, shipment_key } = replacement;
+      return [[field, { id, version, shipment_key }]];
+    }));
+    if (Object.keys(replacements).length) payload.document_replacements = JSON.stringify(replacements);
 
     try {
       setUpdatingContainer(true);
       setError("");
       setSuccess("");
-      const response = await api.patch("/orders/containers/update", payload);
+      setContainerUpdateError("");
+      const response = await api.patch("/orders/containers/update", withContainerDocuments(payload, documentFiles));
       setSuccess(response?.data?.message || "Container updated successfully.");
       setSelectedContainer(null);
       await fetchContainers();
     } catch (err) {
-      setError(err?.response?.data?.message || "Failed to update container.");
+      setContainerUpdateError(err?.response?.data?.message || "Failed to update container.");
     } finally {
       setUpdatingContainer(false);
     }
@@ -978,12 +1000,14 @@ const Containers = () => {
                             {isExpanded && (
                               <tr id={detailsId}>
                                 <td colSpan={columnCount} className="p-3">
+                                  <ContainerDocumentLinks documents={row.documents} />
                                   <table
                                     className="table table-sm mb-0"
                                     aria-label={`Items for container ${row.container}`}
                                   >
                                     <thead className="table-primary">
                                       <tr>
+                                        <th scope="col">PO Number</th>
                                         <th scope="col">Item Code</th>
                                         <th scope="col">HSN</th>
                                         <th scope="col">Description</th>
@@ -995,6 +1019,7 @@ const Containers = () => {
                                       {row.item_details?.length ? (
                                         row.item_details.map((item) => (
                                           <tr key={item.shipment_id}>
+                                            <td>{item.order_id || "—"}</td>
                                             <td>{item.item_code || "N/A"}</td>
                                             <td className="text-nowrap">
                                               {item.hs_code || "—"}
@@ -1011,7 +1036,7 @@ const Containers = () => {
                                         ))
                                       ) : (
                                         <tr>
-                                          <td colSpan={5} className="text-center">No items found</td>
+                                          <td colSpan={6} className="text-center">No items found</td>
                                         </tr>
                                       )}
                                     </tbody>
@@ -1039,7 +1064,7 @@ const Containers = () => {
               aria-modal="true"
               aria-labelledby="update-container-title"
             >
-              <div className="modal-dialog modal-dialog-centered" role="document">
+              <div className="modal-dialog modal-dialog-centered modal-dialog-scrollable" role="document">
                 <form className="modal-content" onSubmit={handleUpdateContainer}>
                   <div className="modal-header">
                     <h3 id="update-container-title" className="modal-title fs-5">
@@ -1057,6 +1082,9 @@ const Containers = () => {
                     <p className="text-secondary small">
                       Updates every order and sample shipment using {selectedContainer.container}.
                     </p>
+                    {containerUpdateError && (
+                      <div className="alert alert-danger" role="alert">{containerUpdateError}</div>
+                    )}
                     <div className="mb-3">
                       <label className="form-label" htmlFor="update-container-number">
                         Container Number
@@ -1154,6 +1182,14 @@ const Containers = () => {
                           }
                         />
                       </div>
+                    </div>
+                    <div className="mt-3">
+                      <ContainerDocumentUpdateFields
+                        documents={selectedContainer.documents}
+                        selections={documentSelections}
+                        disabled={updatingContainer}
+                        onChange={(key, selection) => setDocumentSelections((current) => ({ ...current, [key]: selection }))}
+                      />
                     </div>
                   </div>
                   <div className="modal-footer">

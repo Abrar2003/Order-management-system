@@ -53,6 +53,8 @@ const {
   exportFilteredContainerReport,
   exportWeeklyContainerReport,
   updateContainer,
+  uploadContainerDocuments,
+  downloadContainerDocument,
   getShipmentsDb,
   getShipmentTimberCft,
   exportShipmentsDb,
@@ -363,7 +365,24 @@ router.patch(
   authenticate,
   requireShipmentEditAccess("containers"),
   invalidateOrdersOnSuccess,
+  upload.containerDocumentsUpload,
   updateContainer,
+);
+
+router.post(
+  "/containers/documents",
+  authenticate,
+  requireShipmentEditAccess("containers"),
+  invalidateOrdersOnSuccess,
+  upload.containerDocumentsUpload,
+  uploadContainerDocuments,
+);
+
+router.get(
+  "/containers/documents/:id/:kind/:key",
+  authenticate,
+  requirePermission("containers", "view"),
+  downloadContainerDocument,
 );
 
 router.get(

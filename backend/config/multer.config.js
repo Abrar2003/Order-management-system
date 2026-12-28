@@ -2,6 +2,12 @@ const path = require("path");
 const multer = require("multer");
 const { isAllowedDropMedia } = require("../helpers/dropTest");
 const {
+  FIELDS: CONTAINER_DOCUMENT_FIELDS,
+  MAX_FILE_SIZE: CONTAINER_DOCUMENT_MAX_FILE_SIZE,
+  FILE_FORMAT_MESSAGE: CONTAINER_DOCUMENT_FORMAT_MESSAGE,
+  getContentType: getContainerDocumentContentType,
+} = require("../services/containerDocuments.service");
+const {
   QC_IMAGE_MIME_TYPES,
   QC_IMAGE_EXTENSIONS,
   MAX_QC_IMAGE_UPLOAD_COUNT,
@@ -438,6 +444,21 @@ module.exports.dropTestImageUpload = (req, res, next) => dropTestImages(req, res
 });
 module.exports.sampleFilesUpload = (fieldName = "files") =>
   applySampleMulterMiddleware(sampleUpload.array(fieldName, SAMPLE_UPLOAD_MAX_FILE_COUNT));
+const containerDocumentsUpload = multer({
+  storage: multer.memoryStorage(),
+  defParamCharset: "utf8",
+  limits: { files: 2, fileSize: CONTAINER_DOCUMENT_MAX_FILE_SIZE, fields: 8, fieldSize: 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (getContainerDocumentContentType(file.originalname.trim())) return cb(null, true);
+    return cb(new Error(CONTAINER_DOCUMENT_FORMAT_MESSAGE));
+  },
+}).fields(CONTAINER_DOCUMENT_FIELDS);
+module.exports.containerDocumentsUpload = (req, res, next) => containerDocumentsUpload(req, res, (error) => {
+  if (!error) return next();
+  return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+    message: error.code === "LIMIT_FILE_SIZE" ? "Each container document must be at most 10 MB." : error.message,
+  });
+});
 module.exports.QC_IMAGE_TEMP_DIR = QC_IMAGE_TEMP_DIR;
 module.exports.MAX_QC_IMAGE_UPLOAD_COUNT = MAX_QC_IMAGE_UPLOAD_COUNT;
 module.exports.QC_IMAGE_MAX_FILE_SIZE = QC_IMAGE_MAX_FILE_SIZE;

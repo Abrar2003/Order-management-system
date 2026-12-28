@@ -869,6 +869,7 @@ exports.finalizeSampleShipment = async (req, res) => {
       success: true,
       message: "Sample shipment updated successfully",
       data: serializeSample(sample),
+      shipment_id: sample.shipment.at(-1)._id,
     });
   } catch (error) {
     const status = error.statusCode || (isBadRequestError(error) ? 400 : 500);

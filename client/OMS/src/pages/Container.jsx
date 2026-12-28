@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import Navbar from "../components/Navbar";
 import SampleModal from "../components/SampleModal";
+import ContainerDocumentFields from "../components/ContainerDocumentFields";
 import ProductWoodFields from "../components/ProductWoodFields";
 import { woodCft, woodForm, eudrShipmentPayload } from "../utils/woodMetadata";
 import SortHeaderButton from "../components/SortHeaderButton";
@@ -27,6 +28,7 @@ import {
   isValidContainerNumber,
 } from "../utils/container";
 import { normalizeTextOptions } from "../utils/optionText";
+import { validateContainerDocuments, withContainerDocuments } from "../utils/containerDocuments";
 import "../App.css";
 
 const toSafeNumber = (value) => {
@@ -80,6 +82,10 @@ const Container = () => {
   const [invoiceNumber, setInvoiceNumber] = useState(() =>
     normalizeSearchParam(searchParams.get("invoice_number")),
   );
+  const [documentFiles, setDocumentFiles] = useState({});
+  const [documentInputVersion, setDocumentInputVersion] = useState(0);
+  const [pendingDocumentUpload, setPendingDocumentUpload] = useState(null);
+  const [documentUploadError, setDocumentUploadError] = useState("");
   const [shippingDate, setShippingDate] = useState(() =>
     toDDMMYYYYInputValue(searchParams.get("shipping_date"), getTodayDDMMYYYY()),
   );
@@ -485,6 +491,40 @@ const Container = () => {
     shipping_ETA: shippingEta || undefined,
   };
 
+  const clearContainerDocuments = () => {
+    setDocumentFiles({});
+    setDocumentInputVersion((version) => version + 1);
+    setPendingDocumentUpload(null);
+    setDocumentUploadError("");
+  };
+
+  const uploadContainerDocuments = async (upload) => {
+    setDocumentUploadError("");
+    try {
+      await api.post("/orders/containers/documents", withContainerDocuments({
+        current_container: upload.container,
+        shipment_ids: JSON.stringify(upload.shipmentIds),
+      }, documentFiles));
+      clearContainerDocuments();
+      return true;
+    } catch (err) {
+      setPendingDocumentUpload(upload);
+      setDocumentUploadError(err?.response?.data?.message || "Could not save the container documents.");
+      return false;
+    }
+  };
+
+  const retryContainerDocuments = async () => {
+    setSaving(true);
+    try {
+      if (await uploadContainerDocuments(pendingDocumentUpload)) {
+        setSuccess(`Documents saved for container ${pendingDocumentUpload.container}.`);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleBulkFinalize = async () => {
     setError("");
     setFailedShipments([]);
@@ -532,9 +572,17 @@ const Container = () => {
       return;
     }
 
+    const documentError = validateContainerDocuments(documentFiles);
+    if (documentError) {
+      setError(documentError);
+      return;
+    }
+    const hasDocuments = Object.values(documentFiles).some(Boolean);
+
     setSaving(true);
     try {
       const failures = [];
+      const shipmentIds = [];
       let succeededCount = 0;
       let attemptedRequest = false;
       // Save sequentially because different POs may update the same item's wood metadata.
@@ -555,7 +603,7 @@ const Container = () => {
 
         attemptedRequest = true;
         try {
-          await api.patch(row.lineType === "sample"
+          const { data } = await api.patch(row.lineType === "sample"
             ? `/samples/${row.orderDocumentId}/finalize-shipment`
             : `/orders/finalize-order/${row.orderDocumentId}`, {
             ...eudrPayload,
@@ -568,6 +616,7 @@ const Container = () => {
             remarks: row.lineType === "sample" ? row.itemDescription || "Bulk container shipment" : "Bulk container shipment",
           });
           succeededCount += 1;
+          if (data.shipment_id) shipmentIds.push(data.shipment_id);
         } catch (error) {
           failures.push({ row, message: shipmentRequestError(error) });
         }
@@ -578,6 +627,9 @@ const Container = () => {
         setSuccess(
           `${succeededCount} shipment${succeededCount > 1 ? "s" : ""} added to container ${container}.`,
         );
+        if (hasDocuments) {
+          await uploadContainerDocuments({ container, shipmentIds });
+        }
       }
 
       if (attemptedRequest) {
@@ -751,6 +803,7 @@ const Container = () => {
                     onClick={handleBulkFinalize}
                     disabled={
                       saving
+                      || Boolean(pendingDocumentUpload)
                       || loadingRows
                       || loadingInspectors
                       || selectedRows.length === 0
@@ -762,6 +815,29 @@ const Container = () => {
                 </div>
               )}
             </div>
+            {!isViewOnly && canFinalizeShipping && (
+              <div className="mt-3">
+                <ContainerDocumentFields
+                  key={documentInputVersion}
+                  idPrefix="bulk-container"
+                  disabled={saving || Boolean(pendingDocumentUpload)}
+                  onChange={(key, file) => setDocumentFiles((current) => ({ ...current, [key]: file }))}
+                />
+                {pendingDocumentUpload && (
+                  <div className="alert alert-warning mt-3 mb-0" role="alert">
+                    <div>Shipments were saved for {pendingDocumentUpload.container}. {documentUploadError}</div>
+                    <div className="d-flex gap-2 mt-2">
+                      <button type="button" className="btn btn-sm btn-primary" onClick={retryContainerDocuments} disabled={saving}>
+                        Retry File Upload
+                      </button>
+                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={clearContainerDocuments} disabled={saving}>
+                        Skip Files
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {inspectorError && !isViewOnly && (
               <div className="alert alert-warning mt-3 mb-0">{inspectorError}</div>
             )}
