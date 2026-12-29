@@ -1,12 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
+const QC = require("../models/qc.model");
 const Inspection = require("../models/inspection.model");
 const {
   _private: { groupProductAnalyticsRows, processOrderAnalyticsRow },
 } = require("../controllers/product.controller");
 
 const {
+  deleteQcImages,
   __test__: {
     applyInspectionQuantityTransfer,
     calculateQcAggregateMetrics,
@@ -19,6 +21,46 @@ const {
 const image = (index, comment = "Rejected finish") => ({
   key: `rejections/${index}.jpg`,
   comment,
+});
+
+test("gallery deletion rejects current and legacy rejection images even in mixed selections", async (t) => {
+  const qcId = "507f1f77bcf86cd799439011";
+  const rejectedImageId = "507f1f77bcf86cd799439012";
+  const qcImage = { key: "qc-images/ordinary.jpg" };
+  const inspection = {
+    _id: "507f1f77bcf86cd799439013",
+    qc: qcId,
+    rejected: 1,
+    qc_images: [qcImage],
+    rejected_images: [{ ...image(1), _id: rejectedImageId }, image(2), image(3)],
+    rejected_image: image(4),
+  };
+  t.mock.method(QC, "findById", () => ({
+    populate(value) { return value === "inspector" ? this : { _id: qcId, order: {} }; },
+  }));
+  t.mock.method(Inspection, "find", () => ({
+    select() { return this; },
+    lean: async () => [inspection],
+  }));
+  const updateInspection = t.mock.method(Inspection, "updateOne", async () => {
+    assert.fail("A selection containing rejection images must not modify the inspection");
+  });
+
+  for (const selection of [{ image_ids: [rejectedImageId] }, { image_keys: [inspection.rejected_image.key] }]) {
+    const res = {
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await deleteQcImages({
+      params: { id: qcId },
+      user: { role: "super_admin" },
+      body: { ...selection, image_keys: [qcImage.key, ...(selection.image_keys || [])] },
+    }, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.message, /Rejection images cannot be deleted/);
+  }
+  assert.equal(updateInspection.mock.callCount(), 0);
 });
 
 test("rejected inspection quantities require 2-10 images with rejection remarks", () => {

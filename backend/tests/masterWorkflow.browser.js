@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
+const AdmZip = require("adm-zip");
 const puppeteer = require("puppeteer");
 const { buildRow, parseMasterValues, VIEW_STAGES } = require("../services/masterWorkflow.service");
 const { buildEvidence, transition, clone, getWorkflow } = require("../helpers/masterWorkflow");
@@ -56,7 +57,9 @@ const server = http.createServer((req, res) => {
     const pageErrors = [];
     let pdfPayload;
     let reviewDone = false;
-    let qcImages = [{ _id: "test-image", url: `${origin}/logo.png`, originalName: "Test QC image" }];
+    const rejectionImageId = "507f1f77bcf86cd799439014";
+    const previousRejectionKey = "qc-images/previous-rejection.jpg";
+    let showQcImages = true;
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.setRequestInterception(true);
     page.on("request", async (request) => {
@@ -76,8 +79,26 @@ const server = http.createServer((req, res) => {
         if (route.startsWith("/notifications")) return respond({ data: [], unreadCount: 0 });
         if (route === `/qc/${qcId}`) return respond({ data: {
           _id: qcId, item: { item_code: item.code, description: item.description },
-          order: { order_id: "PO-1" }, quantities: {}, qc_images: qcImages,
+          order: { order_id: "PO-1" }, quantities: {},
+          qc_images: showQcImages ? [{ key: "qc-images/test-image.jpg", url: `${origin}/logo.png`, originalName: "Test QC image" }] : [],
+          inspection_record: showQcImages ? [{
+            _id: "inspection-1",
+            rejected_images: [{ _id: rejectionImageId, originalName: "Rejection photo", comment: "Damaged finish" }],
+          }] : [],
+          previous_inspected_po_images: showQcImages ? [{
+            qc_id: "previous-qc",
+            order_id: "PO-0",
+            rejected_image: { key: previousRejectionKey, originalName: "Previous rejection photo", comment: "Crack" },
+          }] : [],
         } });
+        if (route === `/qc/${qcId}/images/download` && request.method() === "POST") {
+          return request.respond({
+            status: 200,
+            contentType: "application/zip",
+            headers: { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" },
+            body: new AdmZip().toBuffer(),
+          });
+        }
         if (route === "/items/pdf/render") {
           pdfPayload = JSON.parse(request.postData());
           return respond({});
@@ -147,15 +168,40 @@ const server = http.createServer((req, res) => {
     await clickButton("View QC Images");
     await page.waitForSelector(`${gallery} [title="Test QC image"]`);
     assert.equal(new URL(page.url()).pathname, "/pis-diffs");
-    await page.click(`${gallery} .qc-image-gallery-accordion-summary`);
+    await page.click(`${gallery} details:has([title="Test QC image"]) summary`);
     await page.click(`${gallery} [title="Test QC image"]`);
     await page.waitForSelector('[aria-label="QC image carousel"]');
     await page.keyboard.press("Escape");
     await page.waitForSelector('[aria-label="QC image carousel"]', { hidden: true });
+    const rejectionCheckbox = (title) => `${gallery} .qc-image-gallery-thumb-wrap:has([title="${title}"]) input`;
+    await page.click(rejectionCheckbox("Test QC image"));
+    const deleteButton = `${gallery} .qc-image-gallery-actions .btn-outline-danger`;
+    assert.equal(await page.$eval(deleteButton, (button) => button.disabled), false);
+    await page.click(rejectionCheckbox("Rejection photo"));
+    assert.equal(await page.$eval(deleteButton, (button) => button.disabled), true);
+    await page.click(rejectionCheckbox("Test QC image"));
+    await page.click(`${gallery} details:has([title="Previous rejection photo"]) .qc-image-gallery-group-check input`);
+    assert.equal(await page.$eval(deleteButton, (button) => button.disabled), true);
+
+    await page.evaluate(() => {
+      document.addEventListener("click", function captureDownload(event) {
+        if (!event.target.matches('a[download][href^="blob:"]')) return;
+        event.preventDefault();
+        document.body.dataset.qcArchive = event.target.download;
+        document.removeEventListener("click", captureDownload, true);
+      }, true);
+    });
+    const archiveResponse = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/qc/${qcId}/images/download`) && response.request().method() === "POST");
+    await clickButton("Download Selected (2)");
+    assert.deepEqual(JSON.parse((await archiveResponse).request().postData()), {
+      image_ids: [rejectionImageId],
+      image_keys: [previousRejectionKey],
+    });
+    await page.waitForFunction(() => document.body.dataset.qcArchive?.endsWith(".zip"));
     await page.keyboard.press("Escape");
     await page.waitForSelector(gallery, { hidden: true });
     assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "View QC Images");
-    qcImages = [];
+    showQcImages = false;
     await clickButton("View QC Images");
     await page.waitForSelector(".qc-image-gallery-empty-state");
     assert.match(await page.$eval(".qc-image-gallery-empty-state", (e) => e.textContent), /No QC images found/);

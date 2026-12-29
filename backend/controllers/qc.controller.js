@@ -12982,17 +12982,27 @@ exports.deleteQcImages = async (req, res) => {
     }
 
     const inspectionImageRecords = await Inspection.find({ qc: qc._id })
-      .select("_id qc checked passed rejected qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image")
+      .select("_id qc qc_images hardware_inspection goods_not_ready_images rejected_images rejected_image")
       .lean();
     const matchingImageEntries = findMatchingOwnedImages({
       buckets: buildOwnedImageBuckets({
         qc,
         inspections: inspectionImageRecords,
-        fields: INSPECTION_IMAGE_ARRAY_FIELDS,
+        includeSingleImages: true,
       }),
       requestedImageIds,
       requestedImageKeys,
     });
+
+    if (matchingImageEntries.some(
+      ({ field }) => field === "rejected_images" || field === "rejected_image",
+    )) {
+      return res.status(400).json({
+        success: false,
+        message: "Rejection images cannot be deleted from the QC image gallery",
+      });
+    }
+
     const imagesToDelete = matchingImageEntries.map((entry) => entry.image);
 
     if (imagesToDelete.length === 0) {
@@ -13048,34 +13058,6 @@ exports.deleteQcImages = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Selected QC images are invalid",
-      });
-    }
-
-    const inspectionById = new Map(
-      inspectionImageRecords.map((record) => [String(record?._id || ""), record]),
-    );
-    const wouldRemoveRequiredRejectionEvidence = [...deleteGroups.values()]
-      .some((group) => {
-        if (group.ownerModel !== "inspection" || group.field !== "rejected_images") {
-          return false;
-        }
-        const inspection = inspectionById.get(String(group.ownerId || ""));
-        const rejectedQuantity = toNonNegativeNumber(inspection?.rejected, 0);
-        if (rejectedQuantity <= 0) return false;
-
-        const deletedReferences = new Set(
-          group.images.map(getStoredImageReference).filter(Boolean),
-        );
-        const remainingEvidenceCount = getRejectionEvidenceImages(inspection)
-          .filter(
-            (image) => !deletedReferences.has(getStoredImageReference(image)),
-          ).length;
-        return remainingEvidenceCount < MIN_REJECTION_IMAGE_COUNT;
-      });
-    if (wouldRemoveRequiredRejectionEvidence) {
-      return res.status(400).json({
-        success: false,
-        message: `Rejected inspections must keep at least ${MIN_REJECTION_IMAGE_COUNT} rejection images`,
       });
     }
 

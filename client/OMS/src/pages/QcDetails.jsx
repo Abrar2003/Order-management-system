@@ -363,20 +363,25 @@ const getSelectedFileSignature = (file) =>
     String(file?.type || "").trim().toLowerCase(),
   ].join("__");
 
-const getQcImageSelectionValue = (image) =>
-  image?.gallery_source === "goods_not_ready" ||
-  image?.gallery_source === "previous_goods_not_ready" ||
-  image?.gallery_source === "rejected" ||
-  image?.gallery_source === "previous_rejected"
-    ? ""
-    : [
-        image?.gallery_parent_qc_id || "",
-        image?.gallery_image_field || image?.gallery_source || "qc_images",
-        image?._id || image?.key || "",
-      ]
-        .map((value) => String(value || "").trim())
-        .filter(Boolean)
-        .join("__");
+const getQcImageSelectionValue = (image) => {
+  const imageReference = String(image?._id || image?.key || "").trim();
+  if (
+    !imageReference ||
+    image?.gallery_source === "goods_not_ready" ||
+    image?.gallery_source === "previous_goods_not_ready"
+  ) {
+    return "";
+  }
+
+  return [
+    image?.gallery_parent_qc_id || "",
+    image?.gallery_image_field || image?.gallery_source || "qc_images",
+    imageReference,
+  ]
+    .map((value) => String(value || "").trim())
+    .filter(Boolean)
+    .join("__");
+};
 
 const isMongoObjectIdLike = (value) => /^[a-f0-9]{24}$/i.test(String(value || "").trim());
 
