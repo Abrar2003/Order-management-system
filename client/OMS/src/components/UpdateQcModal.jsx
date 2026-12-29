@@ -47,7 +47,6 @@ import "../App.css";
 import AllocateLabelsModal from "./AllocateLabelsModal";
 
 const NON_NEGATIVE_FIELDS = new Set([
-  "qc_checked",
   "qc_passed",
   "qc_rejected",
   "offeredQuantity",
@@ -855,7 +854,6 @@ const UpdateQcModal = ({
     isActualAdmin || isLabelExemptUser(currentUserId);
   const [form, setForm] = useState({
     inspector: "",
-    qc_checked: "",
     qc_passed: "",
     qc_rejected: "",
     offeredQuantity: "",
@@ -1128,7 +1126,18 @@ const UpdateQcModal = ({
     isInspectionRecordUpdate ||
     Boolean(canRewriteLatestInspectionRecord && latestInspectionRecord?._id) ||
     isQcUserRewriteMode;
-  const enteredRejectedQuantity = Math.max(0, Number(form.qc_rejected) || 0);
+  const selectedRecordIsGoodsNotReady = isGoodsNotReadyRecord(selectedInspectionRecord);
+  const qcPassedInput = selectedRecordIsGoodsNotReady
+    ? toQuantityInputValue(selectedInspectionRecord?.passed ?? 0)
+    : (form.qc_passed ?? "");
+  const qcRejectedInput = selectedRecordIsGoodsNotReady
+    ? toQuantityInputValue(selectedInspectionRecord?.rejected ?? 0)
+    : (form.qc_rejected ?? "");
+  const hasInspectionQuantityInput = qcPassedInput !== "" || qcRejectedInput !== "";
+  const qcPassed = Number(qcPassedInput);
+  const qcRejected = Number(qcRejectedInput);
+  const qcChecked = qcPassed + qcRejected;
+  const enteredRejectedQuantity = Math.max(0, qcRejected || 0);
   const rejectedQuantityPreview = isRejectionRewriteMode
     ? enteredRejectedQuantity
     : Math.max(
@@ -1138,7 +1147,6 @@ const UpdateQcModal = ({
   const storedRejectionImageCount = getStoredRejectionImages(
     rejectionInspectionRecord,
   ).length;
-  const selectedRecordIsGoodsNotReady = isGoodsNotReadyRecord(selectedInspectionRecord);
   const barcodePrefillRecord = selectedInspectionRecord || latestInspectionRecord || qc;
   const isQcUpdateBlockedByMissingRequest =
     !isInspectionRecordUpdate && isQcUser && !qcUserRequestAvailability.isAvailable;
@@ -1489,7 +1497,6 @@ const UpdateQcModal = ({
 
     setForm({
       inspector: defaultInspectorId,
-      qc_checked: recordToPrefill ? toQuantityInputValue(recordToPrefill?.checked) : "",
       qc_passed: recordToPrefill ? toQuantityInputValue(recordToPrefill?.passed) : "",
       qc_rejected: recordToPrefill ? toQuantityInputValue(recordToPrefill?.rejected) : "",
       offeredQuantity: recordToPrefill
@@ -2430,20 +2437,11 @@ const UpdateQcModal = ({
       return;
     }
 
-    const qcChecked = form.qc_checked === "" ? 0 : Number(form.qc_checked);
-    const submittedQcPassed = form.qc_passed === "" ? 0 : Number(form.qc_passed);
-    const submittedQcRejected = form.qc_rejected === "" ? 0 : Number(form.qc_rejected);
-    const qcPassed = selectedRecordIsGoodsNotReady
-      ? Number(selectedInspectionRecord?.passed || 0) || 0
-      : submittedQcPassed;
-    const qcRejected = selectedRecordIsGoodsNotReady
-      ? Number(selectedInspectionRecord?.rejected || 0) || 0
-      : submittedQcRejected;
     const offeredQuantity =
       form.offeredQuantity === "" ? 0 : Number(form.offeredQuantity);
 
     if (
-      [qcChecked, submittedQcPassed, submittedQcRejected, offeredQuantity].some((value) =>
+      [qcChecked, qcPassed, qcRejected, offeredQuantity].some((value) =>
         !Number.isFinite(value),
       )
     ) {
@@ -2452,7 +2450,7 @@ const UpdateQcModal = ({
     }
 
     if (
-      [qcChecked, submittedQcPassed, submittedQcRejected, offeredQuantity].some(
+      [qcChecked, qcPassed, qcRejected, offeredQuantity].some(
         (value) => value < 0,
       )
     ) {
@@ -2473,13 +2471,8 @@ const UpdateQcModal = ({
     const isInspectionRewriteMode =
       isInspectionRecordUpdate || isAdminRewriteMode || isQcUserRewriteMode;
     const hasQuantityUpdate = isAdminRewriteMode
-      ? qcChecked > 0 || qcPassed > 0 || qcRejected > 0 || offeredQuantity > 0
-      : (
-        form.qc_checked !== "" ||
-        form.qc_passed !== "" ||
-        form.qc_rejected !== "" ||
-        form.offeredQuantity !== ""
-      );
+      ? qcChecked > 0 || offeredQuantity > 0
+      : hasInspectionQuantityInput || form.offeredQuantity !== "";
     const hasLabelUpdate =
       labelsForUpdate.length > 0 || normalizedLabelRanges.length > 0;
     const selectedInspectorId = String(form.inspector || "").trim();
@@ -2567,7 +2560,7 @@ const UpdateQcModal = ({
     }
 
     if (
-      [qcChecked, submittedQcPassed, submittedQcRejected].some(
+      [qcChecked, qcPassed, qcRejected].some(
         (value) => !Number.isInteger(value),
       )
     ) {
@@ -3047,9 +3040,11 @@ const UpdateQcModal = ({
         };
 
       if (!isAdminRewriteMode) {
-        if (form.qc_checked !== "") payload.qc_checked = qcChecked;
-        if (form.qc_passed !== "") payload.qc_passed = qcPassed;
-        if (form.qc_rejected !== "") payload.qc_rejected = qcRejected;
+        if (hasInspectionQuantityInput || isQcUserRewriteMode) {
+          payload.qc_checked = qcChecked;
+          payload.qc_passed = qcPassed;
+          payload.qc_rejected = qcRejected;
+        }
         if (form.offeredQuantity !== "") payload.vendor_provision = offeredQuantity;
         if (labelsForUpdate.length > 0 || isQcUserRewriteMode) {
           payload.labels = labelsForUpdate;
@@ -4617,12 +4612,10 @@ const UpdateQcModal = ({
                   type="number"
                   className="form-control"
                   name="qc_checked"
-	                  value={form.qc_checked}
-	                  onChange={handleChange}
-	                  min="0"
-	                  step="1"
-	                  disabled={qcBarcodeValidationLocked || saving}
-	                />
+                  value={hasInspectionQuantityInput ? toQuantityInputValue(qcChecked) : ""}
+                  readOnly
+                  disabled={qcBarcodeValidationLocked || saving}
+                />
               </div>
 
               <div className="col-md-3">
@@ -4631,7 +4624,7 @@ const UpdateQcModal = ({
                   type="number"
                   className="form-control"
                   name="qc_passed"
-	                  value={form.qc_passed}
+	                  value={qcPassedInput}
 	                  onChange={handleChange}
 	                  min="0"
 	                  step="1"
@@ -4650,7 +4643,7 @@ const UpdateQcModal = ({
                   type="number"
                   className="form-control"
                   name="qc_rejected"
-                  value={form.qc_rejected}
+	                  value={qcRejectedInput}
                   onChange={handleChange}
                   min="0"
                   step="1"

@@ -22,6 +22,7 @@ const server = http.createServer((req, res) => {
     browser = await puppeteer.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
+    page.on("dialog", (dialog) => dialog.accept());
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const user = { _id: "aaaaaaaaaaaaaaaaaaaaaaaa", role: "super_admin", name: "AQL reviewer" };
@@ -31,11 +32,16 @@ const server = http.createServer((req, res) => {
       _id: "bbbbbbbbbbbbbbbbbbbbbbbb", request_type: "AQL", request_date: "2026-10-14", inspector: user,
       order_meta: { order_id: "PO-AQL", vendor: "Vendor", brand: "Brand" },
       item: { item_code: "ITEM-AQL", description: "AQL inspection" },
-      quantities: { client_demand: 600, quantity_requested: 600, vendor_provision: 600, qc_checked: 50, qc_passed: 600, qc_rejected: 0, pending: 0 },
+      quantities: { client_demand: 600, quantity_requested: 600, vendor_provision: 600, qc_checked: 55, qc_passed: 600, qc_rejected: 0, pending: 0 },
       order: { _id: "cccccccccccccccccccccccc", order_id: "PO-AQL", quantity: 600, status: "Inspection Done", shipment: [], item: { item_code: "ITEM-AQL" } },
       item_master: { code: "ITEM-AQL", inspected_item_sizes: [], inspected_box_sizes: [], pis_item_sizes: [], pis_box_sizes: [] },
       request_history: [{ _id: "dddddddddddddddddddddddd", request_date: "2026-10-14", request_type: "AQL", quantity_requested: 600, inspector: user, status: "inspected" }],
-      inspection_record: [{ _id: "eeeeeeeeeeeeeeeeeeeeeeee", request_history_id: "dddddddddddddddddddddddd", requested_date: "2026-10-14", inspection_date: "2026-10-14", inspector: user, request_type: "AQL", vendor_requested: 600, vendor_offered: 600, checked: 50, passed: 50, aql_passed: 600, rejected: 0, pending_after: 0, status: "Inspection Done", remarks: "Passed as per AQL", cbm: { total: "0.01" } }],
+      inspection_record: [{
+        _id: "eeeeeeeeeeeeeeeeeeeeeeee", request_history_id: "dddddddddddddddddddddddd", requested_date: "2026-10-14", inspection_date: "2026-10-14", inspector: user, request_type: "AQL", vendor_requested: 600, vendor_offered: 600, checked: 55, passed: 50, aql_passed: 600, rejected: 0, pending_after: 0, status: "Inspection Done", remarks: "Passed as per AQL", cbm: { total: "0.01" },
+        inspected_item_sizes: [{ L: 10, B: 10, H: 10, remark: "item", net_weight: 1 }],
+        inspected_box_sizes: [{ L: 12, B: 12, H: 12, remark: "box", gross_weight: 2 }],
+        rejected_images: [{ key: "rejection-1.jpg" }, { key: "rejection-2.jpg" }],
+      }],
       cbm: { total: "0.01" }, labels: [], qc_images: [], hardware_inspection: [],
     };
     qc.last_inspection = qc.inspection_record[0];
@@ -44,7 +50,15 @@ const server = http.createServer((req, res) => {
       const url = new URL(request.url()), route = url.pathname.replace(/^\/api/, "");
       if (url.origin === origin && request.isNavigationRequest()) return request.continue();
       const respond = (body) => request.respond({ status: 200, contentType: "application/json", headers: { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true" }, body: JSON.stringify(body) });
-      if (request.method() === "OPTIONS") return respond({});
+      if (request.method() === "OPTIONS") return request.respond({
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": origin,
+          "Access-Control-Allow-Credentials": "true",
+          "Access-Control-Allow-Methods": "GET, PATCH, PUT, DELETE",
+          "Access-Control-Allow-Headers": request.headers()["access-control-request-headers"] || "",
+        },
+      });
       if (route.startsWith("/auth/")) return respond({ user, data: [] });
       if (route === `/qc/${qc._id}`) {
         const view = url.searchParams.get("view");
@@ -71,13 +85,32 @@ const server = http.createServer((req, res) => {
       await page.waitForSelector(".qc-details-record-table").catch(async (error) => {
         throw new Error(`${error.message}: ${await page.$eval("body", (node) => node.innerText)}; ${errors.join("; ")}`);
       });
-      assert.deepEqual(await page.$$eval(".qc-details-record-table tbody tr:first-child td", (cells) => cells.slice(6, 9).map((cell) => cell.textContent)), ["50", "600", "0"]);
+      assert.deepEqual(await page.$$eval(".qc-details-record-table tbody tr:first-child td", (cells) => cells.slice(5, 9).map((cell) => cell.textContent)), ["55", "50", "600", "0"]);
       const headers = await page.$$eval(".qc-details-record-table thead th", (cells) => cells.map((cell) => cell.textContent));
       assert.ok(headers.some((text) => text.includes("AQL passed")));
       const buttons = await page.$$("button");
       for (const button of buttons) if ((await button.evaluate((node) => node.textContent)).trim() === "Update QC Record") { await button.click(); break; }
       await page.waitForSelector(".qc-update-modal-dialog");
       assert.doesNotMatch(await page.$eval(".qc-update-modal-dialog", (node) => node.textContent), /AQL passed/i);
+      const inspected = '.qc-update-modal-dialog input[name="qc_checked"]';
+      assert.equal(await page.$eval(inspected, (input) => input.readOnly), true);
+      assert.equal(await page.$eval(inspected, (input) => input.value), "50");
+      await page.locator('.qc-update-modal-dialog input[name="qc_passed"]').fill("25");
+      assert.equal(await page.$eval(inspected, (input) => input.value), "25");
+      await page.locator('.qc-update-modal-dialog input[name="qc_rejected"]').fill("5");
+      assert.equal(await page.$eval(inspected, (input) => input.value), "30");
+      if (width === 1440) {
+        const [request] = await Promise.all([
+          page.waitForRequest((request) => request.method() === "PATCH" && new URL(request.url()).pathname.endsWith(`/qc/${qc._id}/inspection-records`)),
+          page.locator(".qc-update-modal-dialog .modal-footer .btn-primary").click(),
+        ]).catch(async (error) => {
+          const message = await page.$eval(".qc-update-modal-dialog .alert-danger", (node) => node.textContent).catch(() => "");
+          throw new Error(message || "Update QC did not send an inspection record", { cause: error });
+        });
+        const { checked, passed, rejected } = JSON.parse(await request.fetchPostData()).records[0];
+        assert.deepEqual({ checked, passed, rejected }, { checked: 30, passed: 25, rejected: 5 });
+        await page.waitForSelector(".qc-update-modal-dialog", { hidden: true });
+      }
       await page.reload({ waitUntil: "networkidle0" });
       const output = path.resolve(__dirname, "../../output/aql");
       fs.mkdirSync(output, { recursive: true });
