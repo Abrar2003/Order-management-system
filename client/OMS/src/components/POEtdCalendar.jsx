@@ -11,7 +11,7 @@ const STATUS_COLORS = Object.freeze({
   "Inspection Done": { backgroundColor: "#2563eb", borderColor: "#2563eb" },
   "Partial Shipped": { backgroundColor: "#7c3aed", borderColor: "#7c3aed" },
   Shipped: { backgroundColor: "#198754", borderColor: "#198754" },
-  "Shipped Late": { backgroundColor: "#dc3545", borderColor: "#dc3545" },
+  "Shipped Late": { backgroundColor: "#ffc107", borderColor: "#ffc107", textColor: "#212529" },
   "Shipment Overdue": { backgroundColor: "#991b1b", borderColor: "#991b1b" },
 });
 
