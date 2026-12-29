@@ -1,69 +1,119 @@
 const mongoose = require("mongoose");
 const Order = require("../models/order.model");
+const { escapeRegex } = require("../helpers/itemQuery");
 const { deriveOrderProgress } = require("../helpers/orderStatus");
 const { normalizeUserRoleKey } = require("../helpers/userRole");
 const { getVendorName } = require("../helpers/vendorRef");
-const { classifyHsn } = require("../services/containerEudr.service");
 const { buildGoodsReadyExport } = require("../services/goodsReadyToShipExport.service");
 const {
   ACTIVE_ORDER_MATCH,
   fetchPackedGoodsOrders,
   fetchPackedGoodsItems,
+  normalizeOrderKey,
 } = require("../services/packedGoods.service");
 const { applyDataAccessMatch } = require("../services/userDataAccess.service");
+const { getShippingItemCode, getShippingReadiness } = require("../services/shippingReadiness.service");
+const { isConfigured: isWasabiConfigured, getSignedObjectUrl } = require("../services/wasabiStorage.service");
 
-const itemCode = (order) => String(order.item?.item_code ?? "").trim();
+const getPoKey = (order) => JSON.stringify([
+  normalizeOrderKey(order.order_id) || String(order._id),
+  String(order.brand ?? "").trim().toLowerCase(),
+  getVendorName(order.vendor).toLowerCase(),
+]);
+
+async function productImagePreview(image) {
+  const key = String(image?.key || image?.public_id || "").trim();
+  const originalName = String(image?.originalName || "").trim();
+  let url = String(image?.link || image?.url || "").trim();
+
+  if (key && isWasabiConfigured()) {
+    try {
+      url = await getSignedObjectUrl(key, { filename: originalName });
+    } catch (error) {
+      console.warn("Could not sign Goods Ready to Ship item photo", error.message);
+    }
+  }
+
+  return url ? { product_image_url: url, product_image_name: originalName } : {};
+}
 
 function readinessRow(order, progress, hsCode) {
-  const hsn = String(hsCode ?? "").trim();
-  const status = classifyHsn(hsn);
   const confirmation = order.shipping_readiness;
-  const ready = confirmation?.confirmed === true
-    && confirmation.item_code === itemCode(order)
-    && confirmation.hs_code === hsn
-    && status !== "needs_hsn_review"
-    && confirmation.passed_quantity === progress.passed_quantity
-    && confirmation.available_quantity >= progress.inspected_unshipped_quantity;
+  const readiness = getShippingReadiness(order, progress, hsCode);
 
   return {
     id: String(order._id),
     order_id: order.order_id,
-    item_code: itemCode(order),
+    item_code: getShippingItemCode(order),
     description: order.item?.description || "",
     brand: order.brand,
     vendor: getVendorName(order.vendor),
-    hs_code: hsn,
-    eudr_status: status,
+    hs_code: readiness.hsCode,
+    eudr_status: readiness.eudrStatus,
     qc_passed_quantity: progress.passed_quantity,
     available_quantity: progress.inspected_unshipped_quantity,
-    ready_to_ship: ready && progress.inspected_unshipped_quantity > 0,
-    needs_reconfirmation: confirmation?.confirmed === true && !ready,
+    ready_to_ship: readiness.readyToShip,
+    needs_reconfirmation: readiness.needsReconfirmation,
     readiness_revision: confirmation?.revision ?? 0,
-    confirmed_at: ready ? confirmation.updated_at : null,
-    confirmed_by: ready ? confirmation.updated_by.name : null,
+    confirmed_at: readiness.confirmed ? confirmation.updated_at : null,
+    confirmed_by: readiness.confirmed ? confirmation.updated_by.name : null,
   };
 }
 
-async function readRows(user, orderId) {
-  const orderMatch = orderId ? { ...ACTIVE_ORDER_MATCH, _id: orderId } : ACTIVE_ORDER_MATCH;
-  const orders = await fetchPackedGoodsOrders({
-    orderMatch,
+async function readRows(user, orderId, { includeProductImages = false } = {}) {
+  const fetchOrders = (match) => fetchPackedGoodsOrders({
+    orderMatch: { ...ACTIVE_ORDER_MATCH, ...match },
     user,
     fields: "order_id item brand vendor quantity shipment.quantity qc_record updatedAt shipping_readiness",
     qcFields: "quantities.qc_passed",
   });
-  const lines = orders.map((order) => ({ order, progress: deriveOrderProgress({ orderEntry: order }) }))
-    .filter(({ progress }) => orderId || progress.inspected_unshipped_quantity > 0);
-  const itemCodes = [...new Set(lines.map(({ order }) => itemCode(order)).filter(Boolean))];
-  const items = await fetchPackedGoodsItems({ itemCodes, user, fields: "code hs_code" });
-  const hsCodes = new Map(items.map((item) => [item.code, item.hs_code]));
 
-  return lines.map(({ order, progress }) => ({ order, row: readinessRow(order, progress, hsCodes.get(itemCode(order))) }));
+  const orders = await fetchOrders(orderId ? { _id: orderId } : {});
+  if (orderId && orders.length) {
+    const poNumber = normalizeOrderKey(orders[0].order_id);
+    if (poNumber) {
+      const decimalSuffix = /^\d+$/.test(poNumber) ? "(?:\\.0+)?" : "";
+      const siblings = await fetchOrders({
+        _id: { $ne: orderId },
+        order_id: new RegExp(`^\\s*${escapeRegex(poNumber)}${decimalSuffix}\\s*$`, "i"),
+      });
+      orders.push(...siblings);
+    }
+  }
+
+  const progressByLine = orders.map((order) => ({
+    order,
+    poKey: getPoKey(order),
+    progress: deriveOrderProgress({ orderEntry: order }),
+  }));
+  const incompletePos = new Set(progressByLine
+    .filter(({ progress }) => progress.pending_inspection_quantity > 0)
+    .map(({ poKey }) => poKey));
+  const lines = progressByLine.filter(({ order, poKey, progress }) => orderId
+    ? String(order._id) === orderId.toLowerCase()
+    : !incompletePos.has(poKey) && progress.inspected_unshipped_quantity > 0);
+  const itemCodes = [...new Set(lines.map(({ order }) => getShippingItemCode(order)).filter(Boolean))];
+  const items = await fetchPackedGoodsItems({
+    itemCodes, user, fields: includeProductImages ? "code hs_code image" : "code hs_code",
+  });
+  const itemsByCode = new Map(items.map((item) => [item.code, item]));
+  const imagesByCode = new Map();
+  if (includeProductImages) {
+    await Promise.all(items.map(async (item) => {
+      imagesByCode.set(item.code, await productImagePreview(item.image));
+    }));
+  }
+
+  return lines.map(({ order, poKey, progress }) => {
+    const code = getShippingItemCode(order);
+    const row = readinessRow(order, progress, itemsByCode.get(code)?.hs_code);
+    return { order, fullyPacked: !incompletePos.has(poKey), row: { ...row, ...imagesByCode.get(code) } };
+  });
 }
 
 exports.list = async (req, res) => {
   try {
-    const rows = await readRows(req.user);
+    const rows = await readRows(req.user, null, { includeProductImages: true });
     const data = rows.map(({ row }) => row);
     res.set("Cache-Control", "no-store");
     return res.json({ data });
@@ -110,9 +160,12 @@ exports.update = async (req, res) => {
   try {
     const [current] = await readRows(req.user, id);
     if (!current) return res.status(404).json({ message: "PO line not found." });
-    const { order, row } = current;
+    const { order, fullyPacked, row } = current;
     if (row.readiness_revision !== revision) return stale();
     if (ready) {
+      if (!fullyPacked) {
+        return res.status(409).json({ message: "The full order quantity must pass QC before marking this line ready." });
+      }
       if (row.eudr_status === "needs_hsn_review") {
         return res.status(409).json({ message: "Add a valid item HSN before marking this line ready." });
       }
@@ -150,8 +203,8 @@ exports.update = async (req, res) => {
     if (!result.matchedCount) return stale();
 
     // QC and HSN are stored separately. Read again so the response reflects any concurrent change.
-    const [updated] = await readRows(req.user, id);
-    return res.json({ data: updated?.row?.available_quantity > 0 ? updated.row : null });
+    const [updated] = await readRows(req.user, id, { includeProductImages: true });
+    return res.json({ data: updated?.fullyPacked && updated.row.available_quantity > 0 ? updated.row : null });
   } catch (error) {
     console.error("Goods Ready to Ship update failed", error);
     return res.status(500).json({ message: "Could not save readiness. Refresh the page to check the current status." });

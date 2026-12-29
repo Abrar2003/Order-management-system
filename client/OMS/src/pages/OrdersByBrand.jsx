@@ -325,7 +325,7 @@ const OrdersByBrand = () => {
                       return (
                         <Fragment key={orderKey}>
                           <tr
-                            className={isSelecting ? undefined : "table-clickable"}
+                            className={[!isSelecting && "table-clickable", order.ready_to_ship && "order-ready-to-ship-row"].filter(Boolean).join(" ")}
                             onClick={isSelecting ? undefined : () => navigate(`/orders?order_id=${order.order_id}`)}
                           >
                             <td className="text-center px-1">
@@ -356,7 +356,7 @@ const OrdersByBrand = () => {
                             </td>
                             <td>{order.order_id}</td>
                             <td>{order.items}</td>
-                            <td>{order?.totalStatus || "N/A"}</td>
+                            <td>{order.ready_to_ship ? "Ready to Ship" : order.totalStatus || "N/A"}</td>
                             <td>
                               {formatCbm(
                                 resolvePreferredCbm(

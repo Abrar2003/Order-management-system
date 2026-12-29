@@ -606,13 +606,14 @@ const OpenOrders = ({ bucket = "open" }) => {
                     {orders.map((order) => (
                       <tr
                         key={`${order._id || order.order_id}-${order.order_date || ""}`}
-                        className="table-clickable"
+                        className={poBucket === "all" && order.ready_to_ship
+                          ? "table-clickable order-ready-to-ship-row" : "table-clickable"}
                         onClick={() => navigate(`/orders?order_id=${order.order_id}`)}
                       >
                         <td>{order.order_id}</td>
                         <td>{order.brand}</td>
                         <td>{order.vendor}</td>
-                        <td>{getStatus(order)}</td>
+                        <td>{poBucket === "all" && order.ready_to_ship ? "Ready to Ship" : getStatus(order)}</td>
                         <td>{order.items}</td>
                         <td>
                           {formatCbm(

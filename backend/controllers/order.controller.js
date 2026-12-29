@@ -78,6 +78,7 @@ const {
 const {
   buildPackedGoodsDataset,
 } = require("../services/packedGoods.service");
+const { getShippingItemCode, getShippingReadiness } = require("../services/shippingReadiness.service");
 const { buildDailyShipmentReport } = require("../services/dailyShipmentReport.service");
 const { getContainerEtaWeek, buildWeeklyContainerReport, buildFilteredContainerReport } = require("../services/weeklyContainerReport");
 const { classifyHsn, getContainerEudrStatuses } = require("../services/containerEudr.service");
@@ -3299,6 +3300,7 @@ const buildPoBucketDataset = async ({
   etdRange = null,
   user = null,
   includeItemDetails = false,
+  includeShippingReadiness = false,
   exportOrderIds = null,
 } = {}) => {
   const selectedBucket = normalizePoBucket(poBucket);
@@ -3320,9 +3322,10 @@ const buildPoBucketDataset = async ({
     matchStage.ETD = etdRange;
   }
 
+  const readinessField = includeShippingReadiness ? " shipping_readiness" : "";
   const sourceOrders = await Order.find(combineMongoMatches(matchStage, countryMatch))
     .select(
-      "_id order_id brand vendor ETD revised_ETD order_date quantity item shipment qc_record total_po_cbm",
+      `_id order_id brand vendor ETD revised_ETD order_date quantity item shipment qc_record total_po_cbm${readinessField}`,
     )
     .populate({
       path: "qc_record",
@@ -3368,7 +3371,7 @@ const buildPoBucketDataset = async ({
 
       groupingOrders = await Order.find(combineMongoMatches(fullOrderMatch, countryMatch))
         .select(
-          "_id order_id brand vendor status ETD revised_ETD order_date quantity item shipment qc_record total_po_cbm",
+          `_id order_id brand vendor status ETD revised_ETD order_date quantity item shipment qc_record total_po_cbm${readinessField}`,
         )
         .populate({
           path: "qc_record",
@@ -3424,6 +3427,7 @@ const buildPoBucketDataset = async ({
           .select(
             [
               "code",
+              ...(includeShippingReadiness ? ["hs_code"] : []),
               "cbm",
               "inspected_item_sizes",
               "inspected_item_LBH",
@@ -3456,6 +3460,9 @@ const buildPoBucketDataset = async ({
       itemDoc,
     ]),
   );
+  const hsCodesByItemCode = new Map(includeShippingReadiness
+    ? itemDocs.map(({ code, hs_code }) => [code, hs_code])
+    : []);
 
   const qcByOrderId = fallbackQcRecords.reduce((accumulator, qcRecord) => {
     const orderKey = String(qcRecord?.order || "").trim();
@@ -3506,6 +3513,7 @@ const buildPoBucketDataset = async ({
         total_packing_pending_cbm: 0,
         item_codes: new Set(),
         ...(includeItemDetails ? { item_details: [] } : {}),
+        ...(includeShippingReadiness ? { all_unshipped_lines_ready: true } : {}),
       });
     }
 
@@ -3520,6 +3528,15 @@ const buildPoBucketDataset = async ({
       lineProgress.pending_inspection_quantity;
     const itemCodeValue = normalizeLooseString(orderEntry?.item?.item_code);
     const itemDoc = itemMap.get(itemCodeValue.toLowerCase()) || null;
+    if (includeShippingReadiness && groupedEntry.all_unshipped_lines_ready) {
+      // Goods Ready to Ship uses the linked QC record, without the order summary's fallback.
+      const linkedPassedQuantity = populatedQcRecord ? lineProgress.passed_quantity : 0;
+      const fullyPacked = linkedPassedQuantity >= lineProgress.order_quantity;
+      const fullyShipped = lineProgress.shipped_quantity >= lineProgress.order_quantity;
+      groupedEntry.all_unshipped_lines_ready = fullyPacked && (fullyShipped || getShippingReadiness(
+        orderEntry, lineProgress, hsCodesByItemCode.get(getShippingItemCode(orderEntry)),
+      ).readyToShip);
+    }
     const calculateLineCbm = (quantity) => {
       if (!(quantity > 0)) return 0;
       const summary = resolveOrderRowCbmSummary(itemDoc, quantity, null, { preferInspected: true });
@@ -3587,6 +3604,10 @@ const buildPoBucketDataset = async ({
       order_id: groupedEntry.order_id,
       items: groupedEntry.items,
       ...(includeItemDetails ? { item_details: groupedEntry.item_details } : {}),
+      ...(includeShippingReadiness ? {
+        ready_to_ship: groupedEntry.all_unshipped_lines_ready
+          && groupedEntry.total_quantity > groupedEntry.total_shipped_quantity,
+      } : {}),
       brand: groupedEntry.brand,
       vendor: groupedEntry.vendor,
       ETD: groupedEntry.ETD,
@@ -7923,6 +7944,7 @@ const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null
       sortOrder,
       user: req.user,
       includeItemDetails: true,
+      includeShippingReadiness: !exportOrderIds,
       exportOrderIds,
     });
 
@@ -8102,6 +8124,7 @@ exports.getOrdersByFiltersDb = async (req, res) => {
       sortBy,
       sortOrder,
       user: req.user,
+      includeShippingReadiness: normalizePoBucket(poBucket) === "all",
     });
     const totalRecords = dataset.rows.length;
     const data = dataset.rows.slice(skip, skip + limit);

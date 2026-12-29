@@ -3,6 +3,7 @@ import api from "../api/axios";
 import { usePermissions } from "../auth/PermissionContext";
 import { hasShipmentEditRole, isQcOnlyUserRole } from "../auth/permissions";
 import Navbar from "../components/Navbar";
+import ProductImageThumbnail from "../components/ProductImageThumbnail";
 import { downloadBlobResponse } from "../services/pdfExport.service";
 import { formatDateTimeIST } from "../utils/date";
 
@@ -16,7 +17,8 @@ const EUDR_BADGES = {
 
 export default function GoodsReadyToShip() {
   const { hasPermission, role } = usePermissions();
-  const canEdit = !isQcOnlyUserRole(role) && (hasPermission("shipments", "edit") || hasShipmentEditRole(role));
+  const isQcUser = isQcOnlyUserRole(role);
+  const canEdit = !isQcUser && (hasPermission("shipments", "edit") || hasShipmentEditRole(role));
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [brandFilter, setBrandFilter] = useState("");
@@ -59,21 +61,26 @@ export default function GoodsReadyToShip() {
       .sort((a, b) => a.localeCompare(b)),
   }), [rows, brandFilter, vendorFilter]);
 
+  const query = search.trim().toLowerCase();
+  const searchMatches = useMemo(() => rows.filter((row) =>
+    [row.item_code, row.description, row.order_id, row.brand, row.vendor]
+      .some((value) => String(value ?? "").toLowerCase().includes(query)),
+  ), [rows, query]);
+
   const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return rows.filter((row) => {
+    return searchMatches.filter((row) => {
       if (brandFilter && row.brand !== brandFilter) return false;
       if (vendorFilter && row.vendor !== vendorFilter) return false;
       if (eudrFilter && row.eudr_status !== eudrFilter) return false;
       const readiness = row.ready_to_ship ? "ready" : "not_ready";
-      if (readinessFilter && readiness !== readinessFilter) return false;
-
-      return [row.item_code, row.description, row.order_id, row.brand, row.vendor]
-        .some((value) => String(value ?? "").toLowerCase().includes(query));
+      return !readinessFilter || readiness === readinessFilter;
     })
       .sort((a, b) => a.item_code.localeCompare(b.item_code, undefined, { numeric: true })
         || a.order_id.localeCompare(b.order_id, undefined, { numeric: true }));
-  }, [rows, search, brandFilter, vendorFilter, eudrFilter, readinessFilter]);
+  }, [searchMatches, brandFilter, vendorFilter, eudrFilter, readinessFilter]);
+  const emptyMessage = isQcUser && query && searchMatches.length === 0
+    ? "Not ready to ship"
+    : "No matching fully packed orders available to ship.";
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const first = (currentPage - 1) * PAGE_SIZE;
@@ -200,8 +207,8 @@ export default function GoodsReadyToShip() {
         {loading && <p className="text-secondary" role="status">Loading goods ready to ship…</p>}
         {!loading && !loadError && (
           <div className="card om-card">
-            <div className="table-responsive">
-              <table className="table table-hover align-middle om-table mb-0">
+            <div className="table-responsive overflow-x-auto">
+              <table className="table table-hover align-middle om-table goods-ready-to-ship-table mb-0">
                 <thead className="table-primary">
                   <tr>
                     <th scope="col">Item</th>
@@ -216,7 +223,7 @@ export default function GoodsReadyToShip() {
                 </thead>
                 <tbody>
                   {visibleRows.length === 0 && (
-                    <tr><td colSpan={8} className="text-center py-4 text-secondary">No matching QC-passed goods available to ship.</td></tr>
+                    <tr><td colSpan={8} className="text-center py-4 text-secondary" role="status">{emptyMessage}</td></tr>
                   )}
                   {visibleRows.map((row) => {
                     const [eudrLabel, badgeClass] = EUDR_BADGES[row.eudr_status];
@@ -225,8 +232,20 @@ export default function GoodsReadyToShip() {
                     return (
                       <tr key={row.id}>
                         <th scope="row">
-                          <span className="text-nowrap">{row.item_code}</span>
-                          {row.description && <div className="small text-secondary fw-normal">{row.description}</div>}
+                          <div className="d-flex align-items-center gap-2">
+                            <div className="flex-shrink-0">
+                              <ProductImageThumbnail
+                                src={row.product_image_url}
+                                originalName={row.product_image_name}
+                                alt={`${row.item_code} product image`}
+                                size="sm"
+                              />
+                            </div>
+                            <div>
+                              <span className="text-nowrap">{row.item_code}</span>
+                              {row.description && <div className="small text-secondary fw-normal">{row.description}</div>}
+                            </div>
+                          </div>
                         </th>
                         <td className="text-nowrap">{row.order_id}</td>
                         <td>{row.brand || "—"}</td>

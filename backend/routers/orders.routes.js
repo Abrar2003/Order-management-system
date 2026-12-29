@@ -18,6 +18,7 @@ const {
 } = require("../services/cache.service");
 const {
   invalidateOrderCaches,
+  invalidatePatterns,
 } = require("../services/cacheInvalidation.service");
 const {
   securityLog,
@@ -192,6 +193,7 @@ router.patch(
   authenticate,
   requirePermission("orders", "view"),
   requireShipmentEditAccess(),
+  invalidateCacheOnSuccess(() => invalidatePatterns(["orders:*"]), { beforeResponse: true }),
   goodsReadyToShip.update,
 );
 router.get(

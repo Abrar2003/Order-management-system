@@ -1829,6 +1829,18 @@ button.items-action-btn-success:hover,
   vertical-align: middle;
 }
 
+.om-table > tbody > .order-ready-to-ship-row > * {
+  background-color: var(--om-color-success-soft) !important;
+}
+
+.goods-ready-to-ship-table {
+  min-width: 60rem;
+}
+
+.goods-ready-to-ship-table thead th:first-child {
+  width: 19%;
+}
+
 .container-eudr-required {
   color: #b42318;
 }

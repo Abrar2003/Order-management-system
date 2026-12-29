@@ -235,4 +235,5 @@ module.exports = {
   buildPackedGoodsDataset,
   fetchPackedGoodsItems,
   fetchPackedGoodsOrders,
+  normalizeOrderKey,
 };
