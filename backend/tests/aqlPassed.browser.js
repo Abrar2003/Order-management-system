@@ -118,10 +118,21 @@ const server = http.createServer((req, res) => {
       await table.screenshot({ path: path.join(output, `qc-records-${width}.png`) });
     }
     await page.setViewport({ width: 1440, height: 1000 });
-    qc.inspection_record.push({ ...qc.inspection_record[0], _id: "ffffffffffffffffffffffff", request_type: "FULL", aql_passed: null, passed: 7 });
+    qc.inspection_record.push({
+      ...qc.inspection_record[0],
+      _id: "ffffffffffffffffffffffff",
+      request_type: "FULL",
+      aql_passed: null,
+      passed: 7,
+      status: "Pending",
+      test_requirement_pending: true,
+    });
     await page.reload({ waitUntil: "networkidle0" });
     const aqlCells = () => page.$$eval('.qc-details-record-table td[data-label="AQL passed"]', (cells) => cells.map((cell) => cell.textContent));
     assert.deepEqual(await aqlCells(), ["600", "—"]);
+    const statusLabels = () => page.$$eval('.qc-details-record-table td[data-label="Status"] > span',
+      (labels) => labels.map((label) => label.firstChild.textContent.trim()));
+    assert.deepEqual(await statusLabels(), ["Inspection Done", "Drop Test Pending"]);
     await page.click('.qc-details-record-table button[aria-label^="AQL passed."]');
     assert.deepEqual(await aqlCells(), ["600", "—"]);
     await page.click('.qc-details-record-table button[aria-label^="AQL passed."]');
@@ -134,10 +145,12 @@ const server = http.createServer((req, res) => {
     qc.request_history[0].request_type = "FULL";
     qc.inspection_record[0].request_type = "FULL";
     qc.inspection_record[0].aql_passed = null;
+    qc.inspection_record[0].status = "Pending";
     await page.reload({ waitUntil: "networkidle0" });
     assert.equal(await page.$eval(".qc-list-table tbody tr td:nth-child(8)", (cell) => cell.textContent), "50");
     await page.goto(`${origin}/qc/${qc._id}`, { waitUntil: "networkidle0" });
     assert.doesNotMatch(await page.$eval(".qc-details-record-table thead", (node) => node.textContent), /AQL passed/i);
+    assert.deepEqual(await statusLabels(), ["Pending"]);
     user.role = "qc";
     await page.emulate(puppeteer.KnownDevices["iPhone 13"]);
     await page.goto(`${origin}/qc`, { waitUntil: "networkidle0" });

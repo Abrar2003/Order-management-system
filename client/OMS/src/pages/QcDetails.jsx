@@ -259,7 +259,7 @@ const formatClaimPercentage = (value) => {
 
 const getTenureClaimPercentage = (tenure = {}) => { const delivered = Number(tenure?.delivered_quantity) || 0; return delivered > 0 ? ((Number(tenure?.rejected_quantity) || 0) / delivered) * 100 : 0; };
 
-const formatInspectionStatusLabel = (value) => {
+const formatInspectionStatusLabel = (value, dropTestPending = false) => {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "inspection done") return "Inspection Done";
   if (normalized === "goods not ready") return "Goods Not Ready";
@@ -268,7 +268,7 @@ const formatInspectionStatusLabel = (value) => {
     return "Transferred";
   }
   if (normalized === "rejected") return "Rejected";
-  return "Pending";
+  return dropTestPending ? "Drop Test Pending" : "Pending";
 };
 
 const QC_IMAGE_PICKER_ACCEPT = "image/*";
@@ -3774,7 +3774,10 @@ const QcDetails = ({ galleryQcId, onCloseGallery } = {}) => {
                           <td data-label="Rejected">{row.rejectedQty}</td>
                           <td data-label="CBM">{row.cbmTotal}</td>
                           <td data-label="Pending">{row.pendingAfter}</td>
-                          <td className="qc-record-status" data-label="Status"><span>{formatInspectionStatusLabel(row.status)}
+                          <td className="qc-record-status" data-label="Status"><span>{formatInspectionStatusLabel(
+                            row.status,
+                            row.inspectionRecord?.test_requirement_pending === true,
+                          )}
                             {row.requestType === "AQL" && <span className="badge text-bg-info ms-1">AQL</span>}
                           </span></td>
                           <td className="qc-record-remarks" data-label="Remarks">{row.remarks}</td>
