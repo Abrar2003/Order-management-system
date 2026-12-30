@@ -98,7 +98,7 @@ const getAlignedRequestRowClassName = (request) => {
 
 const renderResolvedCbm = (value) => formatPositiveCbm(value, "N/A");
 
-const renderResolvedCbmTotal = (value) => {
+const renderCbmOrNotAvailable = (value) => {
   if (value === null || value === undefined || value === "") return "N/A";
   return formatCbm(value);
 };
@@ -391,6 +391,10 @@ const DailyReport = () => {
       },
     [report?.filters],
   );
+  const totalRequestedCbm = report.aligned_requests.reduce(
+    (total, request) => total + (request.requested_cbm_total ?? 0),
+    0,
+  );
 
   const handleExportPdf = useCallback(async () => {
     const hasReportData =
@@ -467,7 +471,7 @@ const DailyReport = () => {
 
         <ReportInfoBanner
           description="Views daily inspection schedules, assignments, and results for a selected date."
-          dataShown="Aligned request listings, inspector names, requested vs passed quantities, inspected CBM volume, status, and remarks."
+          dataShown="Aligned request listings, inspector names, requested vs passed quantities, requested and inspected CBM, status, and remarks."
           howItWorks="Compiles inspection requests and inspector activities for the selected date. Filterable by brand and vendor, and sortable by date, PO, or inspector."
         />
 
@@ -619,14 +623,15 @@ const DailyReport = () => {
                       </th>
                       <th>Requested</th>
                       <th>Passed</th>
-                      <th>Inspected/PIS CBM Total</th>
+                      <th>CBM</th>
+                      <th>Requested CBM</th>
                       <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {report.aligned_requests.length === 0 && (
                       <tr>
-                        <td colSpan="10" className="text-center py-3">
+                        <td colSpan="11" className="text-center py-3">
                           No requests found for the selected date.
                         </td>
                       </tr>
@@ -679,11 +684,21 @@ const DailyReport = () => {
                         <td>{request?.inspector?.name || "Unassigned"}</td>
                         <td>{request.quantity_requested ?? 0}</td>
                         <td>{request.quantity_passed ?? 0}</td>
-                        <td>{renderResolvedCbmTotal(request?.inspected_cbm_total)}</td>
+                        <td>{renderCbmOrNotAvailable(request.report_cbm_per_unit)}</td>
+                        <td>{renderCbmOrNotAvailable(request.requested_cbm_total)}</td>
                         <td>{renderInspectionStatus(request?.inspection_status)}</td>
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr className="fw-semibold">
+                      <th scope="row" colSpan="9" className="text-end">
+                        Total Requested CBM
+                      </th>
+                      <td>{formatCbm(totalRequestedCbm)}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             </div>
@@ -786,7 +801,7 @@ const DailyReport = () => {
                               <td>{inspection.inspected_quantity ?? 0}</td>
                               <td>{inspection.passed_quantity ?? 0}</td>
                               <td>{renderResolvedCbm(inspection?.report_cbm_per_unit)}</td>
-                              <td>{renderResolvedCbmTotal(inspection?.report_cbm_total)}</td>
+                              <td>{renderCbmOrNotAvailable(inspection?.report_cbm_total)}</td>
                               <td>
                                 {inspection?.remarks
                                   || inspection?.transfer_note

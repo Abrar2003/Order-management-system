@@ -12124,6 +12124,7 @@ exports.getDailyReport = async (req, res) => {
 
           const itemCodeKey = normalizeItemCodeKey(qc?.item?.item_code || "");
           const itemDoc = itemDocByCodeKey.get(itemCodeKey) || null;
+          const requestedQty = Number(requestEntry?.quantity_requested || 0);
           const inspectedQty = Number(latestInspection?.checked || 0);
           const reportCbmPerUnit = resolveItemReportCbmPerUnit(
             itemDoc,
@@ -12191,7 +12192,7 @@ exports.getDailyReport = async (req, res) => {
             item_code: qc?.item?.item_code || "N/A",
             description: qc?.item?.description || "N/A",
             inspector: toInspectorSummary(requestEntry?.inspector),
-            quantity_requested: Number(requestEntry?.quantity_requested || 0),
+            quantity_requested: requestedQty,
             quantity_inspected: inspectedQty,
             quantity_passed: dailyPassedQuantities.get(String(latestInspection?._id)) || 0,
             quantity_pending: Number(
@@ -12199,6 +12200,9 @@ exports.getDailyReport = async (req, res) => {
             ),
             report_cbm_per_unit: hasReportCbm
               ? toRoundedNumber(reportCbmPerUnit)
+              : null,
+            requested_cbm_total: hasReportCbm
+              ? toRoundedNumber(reportCbmPerUnit * requestedQty)
               : null,
             inspected_cbm_total: inspectedCbmTotal,
             inspection_status: inspectionStatus,
