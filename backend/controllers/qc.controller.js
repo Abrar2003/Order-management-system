@@ -1882,8 +1882,7 @@ const selectPreviousPoImageHistory = ({
         entry.history_time > 0 &&
         entry.history_time <= normalizedReferenceTime &&
         hasPreviousPoHistoryImages(entry.inspection_record),
-    )
-    .sort(sortPreviousPoHistoryLatestFirst);
+    );
   const qcEntries = [...qcById.values()]
     .map((record) => ({
       history_source: "qc",
@@ -1898,27 +1897,59 @@ const selectPreviousPoImageHistory = ({
         entry.history_time > 0 &&
         entry.history_time <= normalizedReferenceTime &&
         hasPreviousPoHistoryImages(entry.qc_record),
-    )
-    .sort(sortPreviousPoHistoryLatestFirst);
+    );
 
   const recentInspectionEntries = inspectionEntries.filter(
     (entry) => entry.history_time >= cutoffTime,
   );
-  if (recentInspectionEntries.length > 0) return recentInspectionEntries;
-
   const recentQcEntries = qcEntries.filter(
     (entry) => entry.history_time >= cutoffTime,
   );
-  if (recentQcEntries.length > 0) return recentQcEntries;
-
-  const olderEntries = [...inspectionEntries, ...qcEntries].sort(
+  const allEntries = [...inspectionEntries, ...qcEntries].sort(
     sortPreviousPoHistoryLatestFirst,
   );
-  const latestOrderKeys = [
-    ...new Set(olderEntries.map((entry) => entry.order_key)),
-  ].slice(0, 2);
+  const recentEntries = recentInspectionEntries.length > 0
+    ? recentInspectionEntries
+    : recentQcEntries;
+  // The lookback selects POs. Include earlier photo groups from each selected PO.
+  const orderKeys = new Set(recentEntries.map((entry) => entry.order_key));
+  if (orderKeys.size === 0) {
+    for (const { order_key } of allEntries) {
+      orderKeys.add(order_key);
+      if (orderKeys.size === 2) break;
+    }
+  }
 
-  return olderEntries.filter((entry) => latestOrderKeys.includes(entry.order_key));
+  const selectedEntries = allEntries.filter((entry) => orderKeys.has(entry.order_key));
+  const inspectionImageReferences = new Map();
+  for (const entry of selectedEntries) {
+    if (entry.history_source !== "inspection") continue;
+    const qcId = String(entry.qc_record._id);
+    const references = inspectionImageReferences.get(qcId) || new Set();
+    for (const image of getPreviousPoHistoryImages(entry)) {
+      references.add(getStoredImageReference(image));
+    }
+    inspectionImageReferences.set(qcId, references);
+  }
+
+  return selectedEntries.flatMap((entry) => {
+    if (entry.history_source === "inspection") return [entry];
+    const references = inspectionImageReferences.get(String(entry.qc_record._id));
+    if (!references) return [entry];
+
+    const qcRecord = { ...entry.qc_record };
+    for (const field of INSPECTION_IMAGE_ARRAY_FIELDS) {
+      qcRecord[field] = getImageListFromQc(qcRecord, field).filter(
+        (image) => !references.has(getStoredImageReference(image)),
+      );
+    }
+    if (references.has(getStoredImageReference(qcRecord.rejected_image))) {
+      qcRecord.rejected_image = null;
+    }
+    return hasPreviousPoHistoryImages(qcRecord)
+      ? [{ ...entry, qc_record: qcRecord }]
+      : [];
+  });
 };
 
 const findPreviousPoImageHistoryForItem = async ({
