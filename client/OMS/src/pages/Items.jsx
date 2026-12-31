@@ -695,7 +695,7 @@ const Items = () => {
     }
   };
 
-  const handleExportXls = useCallback(async () => {
+  const handleExport = useCallback(async () => {
     try {
       setExporting(true);
       setError("");
@@ -709,10 +709,11 @@ const Items = () => {
           reminder_status: canViewReminderHistory ? reminderFilter : undefined,
         },
       });
-      downloadBlobResponse(response, `items-${new Date().toISOString().slice(0, 10)}.xls`);
+      const extension = response.headers?.["content-type"]?.includes("spreadsheetml") ? "xlsx" : "xls";
+      downloadBlobResponse(response, `items-${new Date().toISOString().slice(0, 10)}.${extension}`);
     } catch (exportError) {
       console.error(exportError);
-      let message = "Failed to export items as XLS.";
+      let message = "Failed to export items to Excel.";
       if (exportError?.response?.data instanceof Blob) {
         try {
           message = JSON.parse(await exportError.response.data.text())?.message || message;
@@ -1035,11 +1036,11 @@ const Items = () => {
               {canExportItems && <button
                 type="button"
                 className="btn btn-outline-primary btn-sm"
-                onClick={handleExportXls}
+                onClick={handleExport}
                 disabled={loading || exporting || totalRecords === 0}
                 title="Export all items matching the current filters and their current running POs"
               >
-                {exporting ? "Exporting..." : "Export XLS"}
+                {exporting ? "Exporting..." : "Export Excel"}
               </button>}
               {canCreateItems && (
                 <>

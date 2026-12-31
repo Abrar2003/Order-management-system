@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const XLSX = require("xlsx");
 
 const Order = require("../models/order.model");
 const Item = require("../models/item.model");
@@ -136,7 +137,7 @@ test("country filters limit the order list and vendor options", async (t) => {
   assert.deepEqual(res.body.filters.vendors, []);
 });
 
-test("orders export writes the vendor name from a vendor snapshot", async (t) => {
+test("Orders CSV exports vendor names, part sizes, weights, and per-item CBM", async (t) => {
   t.mock.method(Order, "find", () => asQuery([{
     order_id: "PO-1",
     brand: "Giga",
@@ -146,6 +147,14 @@ test("orders export writes the vendor name from a vendor snapshot", async (t) =>
     item: { item_code: "ITEM-1", description: "Item" },
     shipment: [],
   }]));
+  t.mock.method(Item, "find", () => asQuery([{
+    code: "ITEM-1",
+    pis_item_sizes: [
+      { remark: "Base", L: 25, B: 10, H: 55, net_weight: 4 },
+      { remark: "Top", L: 60, B: 50, H: 3, net_weight: 8 },
+    ],
+    cbm: { calculated_pis_total: "0.15", calculated_inspected_total: "0.18" },
+  }]));
 
   const res = response();
   await exportOrdersDb({
@@ -154,11 +163,17 @@ test("orders export writes the vendor name from a vendor snapshot", async (t) =>
   }, res);
 
   assert.equal(res.statusCode, 200);
-  assert.match(res.body, /Vendor A/);
-  assert.doesNotMatch(res.body, /\[object Object\]/);
+  const workbook = XLSX.read(res.body, { type: "string" });
+  const [row] = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+  assert.equal(row.Vendor, "Vendor A");
+  assert.equal(row["PIS Item Top Size (cm)"], "60 x 50 x 3");
+  assert.equal(row["PIS Item Base Size (cm)"], "25 x 10 x 55");
+  assert.equal(row["PIS Item Top Net Weight (kg)"], 8);
+  assert.equal(row["Inspected CBM"], 0.18);
+  assert.equal(row["PIS CBM"], 0.15);
 });
 
-test("all-orders export applies its country filter", async (t) => {
+test("All Orders XLSX applies its country filter and exports item measurements", async (t) => {
   const sourceOrder = {
     _id: "507f1f77bcf86cd799439011",
     order_id: "PO-1",
@@ -177,16 +192,30 @@ test("all-orders export applies its country filter", async (t) => {
     return { select() { return this; }, lean: async () => [] };
   });
   t.mock.method(Order, "find", () => asQuery(findResults.shift() || []));
-  t.mock.method(Item, "find", () => asQuery([]));
+  t.mock.method(Item, "find", () => asQuery([{
+    code: "ITEM-1",
+    inspected_box_sizes: [{ remark: "Top", L: 70, B: 60, H: 10, gross_weight: 4 }],
+    pis_box_sizes: [
+      { box_type: "inner", L: 10, B: 10, H: 10, item_count_in_inner: 2 },
+      { box_type: "master", L: 40, B: 30, H: 20, box_count_in_master: 4 },
+    ],
+  }]));
   t.mock.method(QC, "find", () => asQuery([]));
 
   const res = response();
   await exportOrdersDb({
-    query: { format: "csv", po_bucket: "all", country: "China" },
+    query: { format: "xlsx", po_bucket: "all", country: "China" },
     user: { role: "admin", allowed_brands: [], allowed_vendors: ["all"] },
   }, res);
 
   assert.equal(res.statusCode, 200);
   assert.equal(vendorMatch.country.source, "^\\s*China\\s*$");
-  assert.match(res.body, /Vendor A/);
+  const workbook = XLSX.read(res.body, { type: "buffer" });
+  const [row] = XLSX.utils.sheet_to_json(workbook.Sheets.Sheet1);
+  assert.equal(row.Vendor, "Vendor A");
+  assert.equal(row["Inspected Box Top Size (cm)"], "70 x 60 x 10");
+  assert.equal(row["Inspected Box Top Gross Weight (kg)"], 4);
+  assert.equal(row["PIS Box Master Size (cm)"], "40 x 30 x 20");
+  assert.equal(row["Inspected CBM"], 0.042);
+  assert.equal(row["PIS CBM"], 0.003);
 });

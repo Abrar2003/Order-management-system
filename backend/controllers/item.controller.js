@@ -18,6 +18,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const XLSX = require("xlsx");
 const { buildPimsWorkbook } = require("../helpers/pimsExport");
+const { buildMeasurementExport } = require("../helpers/measurementExport");
 const { syncAllItemsFromOrdersAndQc } = require("../services/itemSync");
 const { syncTotalPoCbmForItem } = require("../services/orderCbm.service");
 const {
@@ -1830,71 +1831,6 @@ const ITEM_MASTER_ELIGIBLE_MATCH = Object.freeze({
 
 const buildPisDiffMissingItemMasterMatch = () => stageMatch("pis-diffs");
 
-const formatPisDiffRemarkLabel = (remark = "", fallback = "Value") => {
-  const normalized = normalizeTextField(remark).toLowerCase();
-  if (!normalized) return fallback;
-  if (normalized === "top") return "Top";
-  if (normalized === "base") return "Base";
-  return normalized.replace(/([a-z]+)(\d+)/i, (_, prefix, number) =>
-    `${prefix.charAt(0).toUpperCase()}${prefix.slice(1)} ${number}`,
-  );
-};
-
-const formatMeasurementNumberDisplay = (value, { decimals = 2 } = {}) => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return "Not Set";
-  return parsed.toFixed(decimals).replace(/\.?0+$/, "");
-};
-
-const formatMeasurementLbhDisplay = (entry = {}) => {
-  const L = Number(entry?.L || 0);
-  const B = Number(entry?.B || 0);
-  const H = Number(entry?.H || 0);
-  if (!(L > 0 && B > 0 && H > 0)) return "Not Set";
-  return `${formatMeasurementNumberDisplay(L)} x ${formatMeasurementNumberDisplay(B)} x ${formatMeasurementNumberDisplay(H)}`;
-};
-
-const formatMeasurementBlockForReport = (
-  entries = [],
-  { weightKey = "", fallbackWeight = "Not Set" } = {},
-) => {
-  if (!Array.isArray(entries) || entries.length === 0) {
-    return {
-      sizeDisplay: "Not Set",
-      weightDisplay: fallbackWeight,
-    };
-  }
-
-  const sizeDisplay = entries
-    .map((entry, index) => {
-      const label = formatPisDiffRemarkLabel(entry?.remark, `Entry ${index + 1}`);
-      const sizeValue = formatMeasurementLbhDisplay(entry);
-      if (entries.length === 1 && !normalizeTextField(entry?.remark)) {
-        return sizeValue;
-      }
-      return `${label}: ${sizeValue}`;
-    })
-    .join(" | ");
-
-  const weightDisplay = entries
-    .map((entry, index) => {
-      const label = formatPisDiffRemarkLabel(entry?.remark, `Entry ${index + 1}`);
-      const weightValue = formatMeasurementNumberDisplay(entry?.[weightKey], {
-        decimals: 2,
-      });
-      if (entries.length === 1 && !normalizeTextField(entry?.remark)) {
-        return weightValue;
-      }
-      return `${label}: ${weightValue}`;
-    })
-    .join(" | ");
-
-  return {
-    sizeDisplay,
-    weightDisplay,
-  };
-};
-
 const buildFinalPisCheckMatch = (filters = {}) => ({ $and: [buildItemMatch(filters), stageMatch("final-pis-check")] });
 
 const buildFinalPisCheckAccessMatch = (filters = {}, user = {}) =>
@@ -3423,15 +3359,7 @@ exports.exportItems = async (req, res) => {
         return String(value || "").slice(0, 32767);
       }
     };
-    const formatSizesForExport = (entries, weightKey, weightLabel) => {
-      const { sizeDisplay, weightDisplay } = formatMeasurementBlockForReport(entries, {
-        weightKey,
-        fallbackWeight: "",
-      });
-      return sizeDisplay === "Not Set"
-        ? ""
-        : `${sizeDisplay} | ${weightLabel}: ${weightDisplay}`;
-    };
+    const measurements = buildMeasurementExport(dataset.map(({ item }) => item), { includeMasterAndPd: true });
     const itemColumns = [
       { key: "code", header: "Item Code" },
       { key: "name", header: "Name" },
@@ -3439,14 +3367,7 @@ exports.exportItems = async (req, res) => {
       { key: "brand", header: "Brand" },
       { key: "vendors", header: "Vendors" },
       { key: "country", header: "Country of Origin" },
-      { key: "pis_item_sizes", header: "PIS Item Sizes" },
-      { key: "pis_box_sizes", header: "PIS Box Sizes" },
-      { key: "inspected_item_sizes", header: "Inspected Item Sizes" },
-      { key: "inspected_box_sizes", header: "Inspected Box Sizes" },
-      { key: "master_item_sizes", header: "Master Item Sizes" },
-      { key: "master_box_sizes", header: "Master Box Sizes" },
-      { key: "pd_item_sizes", header: "PD Item Sizes" },
-      { key: "pd_box_sizes", header: "PD Box Sizes" },
+      ...measurements.columns,
       { key: "pis_master_barcode", header: "PIS Master Barcode" },
       { key: "pis_inner_barcode", header: "PIS Inner Barcode" },
       { key: "inspected_master_barcode", header: "Inspected Master Barcode" },
@@ -3463,7 +3384,7 @@ exports.exportItems = async (req, res) => {
       { key: "pending_pos", header: "Pending POs" },
       { key: "all_item_data", header: "All Item Data" },
     ];
-    const itemRows = dataset.map(({ item, summary }) => ({
+    const itemRows = dataset.map(({ item, summary }, index) => ({
       code: normalizeTextField(item?.code),
       name: normalizeTextField(item?.name),
       description: normalizeTextField(item?.description),
@@ -3471,14 +3392,7 @@ exports.exportItems = async (req, res) => {
         || (Array.isArray(item?.brands) ? item.brands.join(", ") : ""),
       vendors: normalizeVendorDisplayList(item?.vendors).join(", "),
       country: normalizeTextField(item?.country_of_origin),
-      pis_item_sizes: formatSizesForExport(item?.pis_item_sizes, "net_weight", "Net Weight"),
-      pis_box_sizes: formatSizesForExport(item?.pis_box_sizes, "gross_weight", "Gross Weight"),
-      inspected_item_sizes: formatSizesForExport(item?.inspected_item_sizes, "net_weight", "Net Weight"),
-      inspected_box_sizes: formatSizesForExport(item?.inspected_box_sizes, "gross_weight", "Gross Weight"),
-      master_item_sizes: formatSizesForExport(item?.master_item_sizes, "net_weight", "Net Weight"),
-      master_box_sizes: formatSizesForExport(item?.master_box_sizes, "gross_weight", "Gross Weight"),
-      pd_item_sizes: formatSizesForExport(item?.pd_item_sizes, "net_weight", "Net Weight"),
-      pd_box_sizes: formatSizesForExport(item?.pd_box_sizes, "gross_weight", "Gross Weight"),
+      ...measurements.rows[index],
       pis_master_barcode: formatEan13BarcodeDisplay(item?.pis_master_barcode || item?.pis_barcode),
       pis_inner_barcode: formatEan13BarcodeDisplay(item?.pis_inner_barcode),
       inspected_master_barcode: formatEan13BarcodeDisplay(item?.qc?.master_barcode || item?.qc?.barcode),
@@ -3533,9 +3447,10 @@ exports.exportItems = async (req, res) => {
         ...dataRows,
       ]);
       worksheet["!cols"] = columns.map((column, index) => ({
-        wch: Math.min(60, Math.max(12, column.header.length + 2, ...dataRows.map(
-          (row) => Math.min(60, String(row[index] ?? "").length + 2),
-        ))),
+        wch: Math.min(60, dataRows.reduce(
+          (width, row) => Math.max(width, String(row[index] ?? "").length + 2),
+          Math.max(12, column.header.length + 2),
+        )),
       }));
       return worksheet;
     };
@@ -3543,10 +3458,14 @@ exports.exportItems = async (req, res) => {
     XLSX.utils.book_append_sheet(workbook, toWorksheet(itemColumns, itemRows), "Items");
     XLSX.utils.book_append_sheet(workbook, toWorksheet(poColumns, poRows), "Current Running POs");
     const fileDate = new Date().toISOString().slice(0, 10);
-
-    res.setHeader("Content-Type", "application/vnd.ms-excel");
-    res.setHeader("Content-Disposition", `attachment; filename="items-${fileDate}.xls"`);
-    return res.status(200).send(XLSX.write(workbook, { type: "buffer", bookType: "xls" }));
+    const needsXlsx = itemColumns.length > 256 || itemRows.length >= 65536 || poRows.length >= 65536;
+    const bookType = needsXlsx ? "xlsx" : "xls";
+    const contentType = needsXlsx
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : "application/vnd.ms-excel";
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="items-${fileDate}.${bookType}"`);
+    return res.status(200).send(XLSX.write(workbook, { type: "buffer", bookType }));
   } catch (error) {
     console.error("Export Items Error:", error);
     return res.status(500).json({

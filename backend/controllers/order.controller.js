@@ -12,6 +12,8 @@ const Item = require("../models/item.model");
 const Sample = require("../models/sample.model");
 const ContainerDocument = require("../models/containerDocument.model");
 const { shipmentMilliCft } = require("../helpers/timberCft");
+const { applyItemDataAccess } = require("../helpers/itemQuery");
+const { buildMeasurementExport, ORDER_ITEM_LEGACY_MEASUREMENT_FIELDS } = require("../helpers/measurementExport");
 const { eudrNeeded, applyShipmentWoodMetadata } = require("../helpers/shipmentEudr");
 const {
   appendItemUpdateHistory,
@@ -3286,6 +3288,33 @@ const calculateBrandOrderLineCbm = (item, quantity, summary) => {
   return pis > 0 ? toRoundedCbmValue(pis * quantity) : summary.total || 0;
 };
 
+const findOrderItems = async (orders, user, includeShippingReadiness = false) => {
+  const itemCodes = [...new Set(
+    orders.map((entry) => normalizeLooseString(entry?.item?.item_code)).filter(Boolean),
+  )];
+  if (!itemCodes.length) return [];
+
+  return Item.find(applyItemDataAccess({ code: { $in: itemCodes } }, user))
+    .select([
+      "code",
+      ...(includeShippingReadiness ? ["hs_code"] : []),
+      "cbm",
+      "inspected_item_sizes",
+      "inspected_box_sizes",
+      "inspected_box_mode",
+      "pis_item_sizes",
+      "pis_box_sizes",
+      "pis_box_mode",
+      ...ORDER_ITEM_LEGACY_MEASUREMENT_FIELDS,
+    ].join(" "))
+    .lean();
+};
+
+const mapItemsByCode = (items) => new Map(items.map((item) => [
+  normalizeLooseString(item?.code).toLowerCase(),
+  item,
+]));
+
 const buildPoBucketDataset = async ({
   brand = "",
   vendor = "",
@@ -3408,58 +3437,8 @@ const buildPoBucketDataset = async ({
           .lean()
       : [];
 
-  const itemCodes = [
-    ...new Set(
-      groupingOrders
-        .map((orderEntry) => normalizeLooseString(orderEntry?.item?.item_code))
-        .filter(Boolean),
-    ),
-  ];
-
-  const itemDocs =
-    itemCodes.length > 0
-      ? await Item.find(
-          applyDataAccessMatch({ code: { $in: itemCodes } }, user, {
-            brandFields: ["brand", "brand_name", "brands"],
-            vendorFields: ["vendors"],
-          }),
-        )
-          .select(
-            [
-              "code",
-              ...(includeShippingReadiness ? ["hs_code"] : []),
-              "cbm",
-              "inspected_item_sizes",
-              "inspected_item_LBH",
-              "inspected_item_top_LBH",
-              "inspected_item_bottom_LBH",
-              "inspected_box_sizes",
-              "inspected_box_mode",
-              "inspected_box_LBH",
-              "inspected_box_top_LBH",
-              "inspected_box_bottom_LBH",
-              "inspected_top_LBH",
-              "inspected_bottom_LBH",
-              "pis_item_sizes",
-              "pis_item_LBH",
-              "pis_item_top_LBH",
-              "pis_item_bottom_LBH",
-              "pis_box_sizes",
-              "pis_box_mode",
-              "pis_box_LBH",
-              "pis_box_top_LBH",
-              "pis_box_bottom_LBH",
-            ].join(" "),
-          )
-          .lean()
-      : [];
-
-  const itemMap = new Map(
-    itemDocs.map((itemDoc) => [
-      normalizeLooseString(itemDoc?.code).toLowerCase(),
-      itemDoc,
-    ]),
-  );
+  const itemDocs = await findOrderItems(groupingOrders, user, includeShippingReadiness);
+  const itemMap = mapItemsByCode(itemDocs);
   const hsCodesByItemCode = new Map(includeShippingReadiness
     ? itemDocs.map(({ code, hs_code }) => [code, hs_code])
     : []);
@@ -3666,6 +3645,7 @@ const buildPoBucketDataset = async ({
   return {
     rows: filteredRows,
     sourceOrders,
+    itemMap,
     sort: {
       sort_by: sortBy,
       sort_order: sortOrder,
@@ -8250,6 +8230,7 @@ exports.exportOrdersDb = async (req, res) => {
     }
 
     let orders = [];
+    let itemMap;
     const hasPoBucket = Boolean(normalizeFilterValue(poBucket))
       || String(poBucket || "").trim().toLowerCase() === "all";
 
@@ -8268,6 +8249,7 @@ exports.exportOrdersDb = async (req, res) => {
         etdRange: etdRangeQuery.range,
         user: req.user,
       });
+      itemMap = dataset.itemMap;
 
       const visibleOrderIds = new Set(
         dataset.rows.map(
@@ -8346,7 +8328,12 @@ exports.exportOrdersDb = async (req, res) => {
         })
         .sort(sortStage)
         .lean();
+      itemMap = mapItemsByCode(await findOrderItems(orders, req.user));
     }
+
+    const measurements = buildMeasurementExport(orders.map((entry) =>
+      itemMap.get(normalizeLooseString(entry?.item?.item_code).toLowerCase()),
+    ));
 
     const toSafeNumber = (value) => {
       const parsed = Number(value);
@@ -8386,9 +8373,10 @@ exports.exportOrdersDb = async (req, res) => {
         header: "Shipping Pending",
         width: 18.42578125,
       },
+      ...measurements.columns,
     ];
 
-    const exportRows = orders.map((orderEntry) => {
+    const exportRows = orders.map((orderEntry, index) => {
       const qcRecord = orderEntry?.qc_record || null;
       const progress = deriveOrderProgress({ orderEntry, qcRecord });
       const orderQuantity = Math.max(0, toSafeNumber(progress.order_quantity));
@@ -8414,6 +8402,7 @@ exports.exportOrdersDb = async (req, res) => {
         ),
         shipped_quantity: shippedQuantity,
         shipping_pending: Math.max(0, orderQuantity - shippedQuantity),
+        ...measurements.rows[index],
       };
     });
 
