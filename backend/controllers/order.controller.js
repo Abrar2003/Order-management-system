@@ -86,7 +86,7 @@ const { getContainerEtaWeek, buildWeeklyContainerReport, buildFilteredContainerR
 const { classifyHsn, getContainerEudrStatuses } = require("../services/containerEudr.service");
 const { getContainerChainLinks } = require("../integrations/eudrV2.chains");
 const { key: eudrContainerKey } = require("../integrations/eudrV2.source");
-const { buildOrdersByBrandReport } = require("../services/ordersByBrandReport");
+const { buildOrdersByBrandReport, buildOrdersByBrandWorkbook } = require("../services/ordersByBrandReport");
 const { renderPdf } = require("../services/pdfRenderer");
 const {
   applyDataAccessMatch,
@@ -3522,22 +3522,25 @@ const buildPoBucketDataset = async ({
       return includeItemDetails ? calculateBrandOrderLineCbm(itemDoc, quantity, summary) : summary.total || 0;
     };
     const totalLineCbm = calculateLineCbm(lineProgress.order_quantity);
-    groupedEntry.item_details?.push({
-      item_code: itemCodeValue,
-      description: normalizeLooseString(orderEntry?.item?.description),
-      quantity: lineProgress.order_quantity,
-      status: lineProgress.status,
-      item_cbm: calculateLineCbm(1),
-      cbm: totalLineCbm,
-    });
-    groupedEntry.total_cbm += totalLineCbm;
     const shippedCbm = (
       Array.isArray(orderEntry?.shipment) ? orderEntry.shipment : []
     ).reduce(
       (sum, shipmentEntry) => sum + calculateLineCbm(shipmentEntry?.quantity),
       0,
     );
-    groupedEntry.total_pending_cbm += Math.max(0, totalLineCbm - shippedCbm);
+    const pendingCbm = Math.max(0, totalLineCbm - shippedCbm);
+    groupedEntry.item_details?.push({
+      item_code: itemCodeValue,
+      description: normalizeLooseString(orderEntry?.item?.description),
+      quantity: lineProgress.order_quantity,
+      pending_quantity: Math.max(0, lineProgress.order_quantity - lineProgress.shipped_quantity),
+      status: lineProgress.status,
+      item_cbm: calculateLineCbm(1),
+      cbm: totalLineCbm,
+      pending_cbm: toRoundedCbmValue(pendingCbm),
+    });
+    groupedEntry.total_cbm += totalLineCbm;
+    groupedEntry.total_pending_cbm += pendingCbm;
     groupedEntry.total_shipping_pending_cbm += calculateLineCbm(
       lineProgress.inspected_unshipped_quantity,
     );
@@ -7833,7 +7836,7 @@ exports.getTodayEtdOrdersByBrand = async (req, res) => {
   }
 };
 
-const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null) => {
+const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null, format = "pdf") => {
   try {
     const normalizeFilterValue = (value) => {
       if (value === undefined || value === null) return null;
@@ -7979,6 +7982,10 @@ const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null
           message: "Some selected orders are no longer in this list.",
         });
       }
+      if (format === "xls") {
+        const workbook = buildOrdersByBrandWorkbook(selectedOrders);
+        return res.attachment("orders-by-brand.xls").send(workbook);
+      }
       const pdf = await renderPdf(buildOrdersByBrandReport(selectedOrders, { brand, vendor }));
       return res.attachment("orders-by-brand.pdf").send(pdf);
     }
@@ -8020,14 +8027,14 @@ const respondWithOrdersByBrandAndStatus = async (req, res, exportOrderIds = null
 exports.getOrdersByBrandAndStatus = (req, res) =>
   respondWithOrdersByBrandAndStatus(req, res);
 
-exports.exportOrdersByBrandAndStatus = (req, res) => {
+exports.exportOrdersByBrandAndStatus = (req, res, format = "pdf") => {
   const orderIds = req.body?.order_ids;
   if (!Array.isArray(orderIds) || orderIds.length === 0 ||
       orderIds.some((id) => typeof id !== "string" || !id.trim())) {
     return res.status(400).json({ message: "Select at least one order to export." });
   }
 
-  return respondWithOrdersByBrandAndStatus(req, res, new Set(orderIds.map(normalizeOrderKey)));
+  return respondWithOrdersByBrandAndStatus(req, res, new Set(orderIds.map(normalizeOrderKey)), format);
 };
 
 exports.getOrdersByFiltersDb = async (req, res) => {

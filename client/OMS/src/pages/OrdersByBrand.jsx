@@ -5,7 +5,7 @@ import { usePermissions } from "../auth/PermissionContext";
 import Navbar from "../components/Navbar";
 import OrderEtdWithHistory from "../components/OrderEtdWithHistory";
 import SortHeaderButton from "../components/SortHeaderButton";
-import { downloadPdfResponse } from "../services/pdfExport.service";
+import { downloadBlobResponse } from "../services/pdfExport.service";
 import { formatDateDDMMYYYY } from "../utils/date";
 import { formatCbm, formatPositiveCbm, resolvePreferredCbm } from "../utils/cbm";
 import { useRememberSearchParams } from "../hooks/useRememberSearchParams";
@@ -66,11 +66,12 @@ const OrdersByBrand = () => {
   const [sortOrder, setSortOrder] = useState(initialSortOrder);
   const [syncedQuery, setSyncedQuery] = useState(null);
   const [exportSelection, setExportSelection] = useState(null);
-  const [exporting, setExporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
   const [exportError, setExportError] = useState("");
 
   const selectedIds = exportSelection?.path === ordersPath ? exportSelection.ids : null;
   const isSelecting = canExport && selectedIds !== null;
+  const exporting = exportingFormat !== null;
   const selectedOrderIds = isSelecting
     ? orders.filter((order) => selectedIds.has(order.order_id)).map((order) => order.order_id)
     : [];
@@ -82,16 +83,16 @@ const OrdersByBrand = () => {
     setExportSelection({ path: ordersPath, ids });
   };
 
-  const handleExport = async () => {
-    setExporting(true);
+  const handleExport = async (format) => {
+    setExportingFormat(format);
     setExportError("");
     try {
       const response = await axios.post(
-        `${ordersPath}/export`,
+        `${ordersPath}/export${format === "xls" ? "/xls" : ""}`,
         { order_ids: selectedOrderIds },
         { responseType: "blob" },
       );
-      downloadPdfResponse(response, "orders-by-brand.pdf");
+      downloadBlobResponse(response, `orders-by-brand.${format}`);
       setExportSelection(null);
     } catch (err) {
       setExportError(
@@ -100,7 +101,7 @@ const OrdersByBrand = () => {
           : "Failed to export selected orders.",
       );
     } finally {
-      setExporting(false);
+      setExportingFormat(null);
     }
   };
 
@@ -229,14 +230,17 @@ const OrdersByBrand = () => {
                     >
                       Cancel
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={loading || exporting || selectedOrderIds.length === 0}
-                      onClick={handleExport}
-                    >
-                      {exporting ? "Exporting…" : `Download PDF (${selectedOrderIds.length})`}
-                    </button>
+                    {[["pdf", "PDF"], ["xls", "XLS"]].map(([format, label]) => (
+                      <button
+                        key={format}
+                        type="button"
+                        className={`btn ${format === "pdf" ? "btn-primary" : "btn-outline-primary"} btn-sm`}
+                        disabled={loading || exporting || selectedOrderIds.length === 0}
+                        onClick={() => handleExport(format)}
+                      >
+                        {exportingFormat === format ? "Exporting…" : `Download ${label} (${selectedOrderIds.length})`}
+                      </button>
+                    ))}
                   </>
                 ) : (
                   <button

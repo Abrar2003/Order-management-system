@@ -225,15 +225,17 @@ router.get(
   cacheRoute("orders", SHORT_CACHE_TTL),
   getOrdersByBrandAndStatus,
 );
-router.post(
-  "/brand/:brand/vendor/:vendor/status/:status/export",
-  authenticate,
-  requirePermission("orders", "export"),
-  securityLog("export_pdf", "orders_by_brand", {
-    metadata: (req) => ({ filters: req.params, orderIds: req.body?.order_ids }),
-  }),
-  exportOrdersByBrandAndStatus,
-);
+for (const [suffix, format, action] of [["", "pdf", "export_pdf"], ["/xls", "xls", "export_excel"]]) {
+  router.post(
+    `/brand/:brand/vendor/:vendor/status/:status/export${suffix}`,
+    authenticate,
+    requirePermission("orders", "export"),
+    securityLog(action, "orders_by_brand", {
+      metadata: (req) => ({ filters: req.params, orderIds: req.body?.order_ids }),
+    }),
+    (req, res) => exportOrdersByBrandAndStatus(req, res, format),
+  );
+}
 
 // get orders with optional filters via query params
 router.get("/filters", authenticate, requirePermission("orders", "view"), cacheRoute("orders", SHORT_CACHE_TTL), getOrdersByFiltersDb);
