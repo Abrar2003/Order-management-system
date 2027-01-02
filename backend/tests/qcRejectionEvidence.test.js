@@ -100,6 +100,46 @@ test("rejected inspection quantities require 2-10 images with rejection remarks"
   );
 });
 
+test("inspection edits reuse saved rejection evidence unless the rejected quantity increases", () => {
+  const previousRejected = 2;
+  const inspection = { rejected_image: image(1, "") };
+
+  for (const rejected of [1, 2]) {
+    assert.equal(getRejectionEvidenceError({ rejected, previousRejected, inspection }), "");
+  }
+  assert.match(
+    getRejectionEvidenceError({ rejected: 3, previousRejected, inspection }),
+    /At least 2 rejection images/,
+  );
+  assert.equal(getRejectionEvidenceError({
+    rejected: 3,
+    previousRejected,
+    inspection: { rejected_images: [image(1), image(2)] },
+  }), "");
+});
+
+test("photos added to an existing rejection still require remarks and respect the upload limit", () => {
+  const edit = { rejected: 1, previousRejected: 1 };
+  assert.equal(getRejectionEvidenceError({
+    ...edit,
+    inspection: { rejected_images: [image(1)] },
+    newImages: [image(1)],
+  }), "");
+  assert.match(getRejectionEvidenceError({
+    ...edit,
+    inspection: { rejected_image: image(1), rejected_images: [image(2, "")] },
+    newImages: [image(2, "")],
+  }), /rejection remark is required/);
+  assert.match(getRejectionEvidenceError({
+    ...edit,
+    inspection: {
+      rejected_image: image(0),
+      rejected_images: Array.from({ length: 10 }, (_, index) => image(index + 1)),
+    },
+    newImages: [image(10)],
+  }), /up to 10 rejection images/);
+});
+
 test("manual inspection quantities enforce whole pieces and allow unclassified checked pieces", () => {
   assert.equal(
     getInspectionQuantityError({ checked: 10, passed: 7, rejected: 2, offered: 10 }),

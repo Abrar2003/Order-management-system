@@ -1613,18 +1613,22 @@ const getRejectionEvidenceImages = (inspection = {}) => [
 const getRejectionEvidenceError = ({
   rejected = 0,
   inspection = {},
+  previousRejected = 0,
+  newImages = [],
 } = {}) => {
   if (isGoodsNotReadyInspectionRecord(inspection)) return "";
   if (toNonNegativeNumber(rejected, 0) <= 0) return "";
+  const rejectionIncreased = rejected > previousRejected;
+  if (!rejectionIncreased && newImages.length === 0) return "";
 
   const images = getRejectionEvidenceImages(inspection);
-  if (images.length < MIN_REJECTION_IMAGE_COUNT) {
+  if (rejectionIncreased && images.length < MIN_REJECTION_IMAGE_COUNT) {
     return `At least ${MIN_REJECTION_IMAGE_COUNT} rejection images are required when rejected quantity is greater than 0`;
   }
   if (images.length > MAX_REJECTION_IMAGE_COUNT) {
     return `You can upload up to ${MAX_REJECTION_IMAGE_COUNT} rejection images per inspection record`;
   }
-  if (images.some((image) => !normalizeText(image?.comment))) {
+  if ((rejectionIncreased ? images : newImages).some((image) => !normalizeText(image?.comment))) {
     return "A rejection remark is required for every rejection image";
   }
 
@@ -14268,6 +14272,7 @@ const editInspectionRecords = async (req, res) => {
       const imageUploadIntentId = normalizeText(
         row?.image_upload_intent_id || row?.imageUploadIntentId,
       );
+      let newRejectionImages = [];
       if (imageUploadIntentId) {
         if (usedImageUploadIntentIds.has(imageUploadIntentId)) {
           throw new Error("Each rejection image upload intent can be used once");
@@ -14281,7 +14286,7 @@ const editInspectionRecords = async (req, res) => {
           inspectionId: recordId,
           requestHistoryId: String(record.request_history_id || ""),
         });
-        addIntentImagesToInspection({
+        newRejectionImages = addIntentImagesToInspection({
           intent: imageUploadIntent,
           inspection: record,
         });
@@ -14597,12 +14602,12 @@ const editInspectionRecords = async (req, res) => {
         : (row?.remarks !== undefined
             ? String(row.remarks || "")
             : String(record?.remarks || ""));
-      const rejectionEvidenceError = recordIsGoodsNotReady
-        ? ""
-        : getRejectionEvidenceError({
-            rejected,
-            inspection: record,
-          });
+      const rejectionEvidenceError = getRejectionEvidenceError({
+        rejected,
+        inspection: record,
+        previousRejected: toNonNegativeNumber(record.rejected, 0),
+        newImages: newRejectionImages,
+      });
       if (rejectionEvidenceError) {
         throw new Error(rejectionEvidenceError);
       }

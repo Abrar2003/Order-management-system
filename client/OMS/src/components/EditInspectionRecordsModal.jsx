@@ -26,7 +26,10 @@ const getStoredRejectionImageCount = (record = {}) => {
   const images = Array.isArray(record?.rejected_images) ? record.rejected_images : [];
   return new Set(
     (record?.rejected_image ? [...images, record.rejected_image] : images)
-      .map((image) => String(image?.key || image?.url || image?.link || "").trim())
+      .map((image) => String(
+        image?.key || image?.storage?.source_key || image?.preview?.key ||
+          image?.thumbnail?.key || image?.thumbnail_key || image?.url || image?.link || "",
+      ).trim())
       .filter(Boolean),
   ).size;
 };
@@ -166,6 +169,7 @@ const buildInitialRows = (qc) =>
       checked: toSafeNumberString(record?.checked),
       passed: toSafeNumberString(record?.passed),
       rejected: toSafeNumberString(record?.rejected),
+      original_rejected: Number(record?.rejected) || 0,
       stored_rejection_image_count: getStoredRejectionImageCount(record),
       new_rejection_images: [],
       rejection_remark: "",
@@ -344,8 +348,8 @@ const EditInspectionRecordsModal = ({
           ? row.new_rejection_images
           : [];
         const rejectionRemark = String(row.rejection_remark || "").trim();
-        const rejectionImageCount =
-          Number(row.stored_rejection_image_count || 0) + newRejectionImages.length;
+        const rejectionImageCount = row.stored_rejection_image_count + newRejectionImages.length;
+        const rejectionIncreased = rejected > row.original_rejected;
 
         if ([vendorOffered, checked, passed, rejected].some((value) => value > vendorRequested)) {
           throw new Error(`Row ${rowIndex + 1}: inspection quantities cannot exceed requested quantity (${vendorRequested})`);
@@ -359,14 +363,17 @@ const EditInspectionRecordsModal = ({
         if ((passed > 0 || rejected > 0 || labelsAdded.length > 0) && checked <= 0) {
           throw new Error(`Row ${rowIndex + 1}: checked quantity must be greater than 0`);
         }
-        if (newRejectionImages.length > 0 && !rejectionRemark) {
+        if (rejected > 0 && newRejectionImages.length > 0 && !rejectionRemark) {
           throw new Error(`Row ${rowIndex + 1}: a rejection remark is required for rejection images`);
         }
-        if (rejected > 0 && rejectionImageCount < MIN_REJECTION_IMAGE_COUNT) {
-          throw new Error(`Row ${rowIndex + 1}: at least 2 rejection images are required`);
+        if (rejectionIncreased && rejectionImageCount < MIN_REJECTION_IMAGE_COUNT) {
+          throw new Error(`Row ${rowIndex + 1}: at least ${MIN_REJECTION_IMAGE_COUNT} rejection images are required`);
         }
-        if (rejectionImageCount > MAX_REJECTION_IMAGE_COUNT) {
-          throw new Error(`Row ${rowIndex + 1}: up to 10 rejection images are allowed`);
+        if (
+          rejected > 0 && (rejectionIncreased || newRejectionImages.length > 0) &&
+          rejectionImageCount > MAX_REJECTION_IMAGE_COUNT
+        ) {
+          throw new Error(`Row ${rowIndex + 1}: up to ${MAX_REJECTION_IMAGE_COUNT} rejection images are allowed`);
         }
 
         return {
@@ -731,7 +738,11 @@ const EditInspectionRecordsModal = ({
                             }
                           />
                           <small className="text-muted">
-                            2–10 required; {row.stored_rejection_image_count || 0} already uploaded.
+                            {Number(row.rejected) > row.original_rejected &&
+                            row.stored_rejection_image_count < MIN_REJECTION_IMAGE_COUNT
+                              ? `At least ${MIN_REJECTION_IMAGE_COUNT} images required. `
+                              : "Optional. "}
+                            {row.stored_rejection_image_count} already uploaded.
                           </small>
                         </label>
                       </>
