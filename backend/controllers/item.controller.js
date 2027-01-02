@@ -3360,6 +3360,14 @@ exports.exportItems = async (req, res) => {
       }
     };
     const measurements = buildMeasurementExport(dataset.map(({ item }) => item), { includeMasterAndPd: true });
+    const cbmNumberFormat = "0.00";
+    const roundExportCbm = (value) => {
+      if (value === null) return null;
+      // Use the source CBM precision to avoid rounding errors at half a hundredth.
+      const millionths = Math.round(Math.abs(value) * 1_000_000);
+      const rounded = Math.round(millionths / 10_000) / 100;
+      return Math.sign(value) * rounded || 0;
+    };
     const itemColumns = [
       { key: "code", header: "Item Code" },
       { key: "name", header: "Name" },
@@ -3367,8 +3375,12 @@ exports.exportItems = async (req, res) => {
       { key: "brand", header: "Brand" },
       { key: "vendors", header: "Vendors" },
       { key: "country", header: "Country of Origin" },
-      ...measurements.columns,
-      { key: "cbm_difference", header: "CBM Difference", numberFormat: "0.00" },
+      ...measurements.columns.map((column) => (
+        column.key === "inspected_cbm" || column.key === "pis_cbm"
+          ? { ...column, numberFormat: cbmNumberFormat }
+          : column
+      )),
+      { key: "cbm_difference", header: "CBM Difference", numberFormat: cbmNumberFormat },
       { key: "pis_master_barcode", header: "PIS Master Barcode" },
       { key: "pis_inner_barcode", header: "PIS Inner Barcode" },
       { key: "inspected_master_barcode", header: "Inspected Master Barcode" },
@@ -3388,14 +3400,9 @@ exports.exportItems = async (req, res) => {
     const itemRows = dataset.map(({ item, summary }, index) => {
       const measurementRow = measurements.rows[index];
       const { inspected_cbm: inspectedCbm, pis_cbm: pisCbm } = measurementRow;
-      let cbmDifference = null;
-      if (inspectedCbm !== null && pisCbm !== null) {
-        const difference = inspectedCbm - pisCbm;
-        // Use the source CBM precision to avoid rounding errors at half a hundredth.
-        const millionths = Math.round(Math.abs(difference) * 1_000_000);
-        const roundedDifference = Math.round(millionths / 10_000) / 100;
-        cbmDifference = Math.sign(difference) * roundedDifference || 0;
-      }
+      const cbmDifference = inspectedCbm === null || pisCbm === null
+        ? null
+        : roundExportCbm(inspectedCbm - pisCbm);
 
       return {
         code: normalizeTextField(item?.code),
@@ -3406,6 +3413,8 @@ exports.exportItems = async (req, res) => {
         vendors: normalizeVendorDisplayList(item?.vendors).join(", "),
         country: normalizeTextField(item?.country_of_origin),
         ...measurementRow,
+        inspected_cbm: roundExportCbm(inspectedCbm),
+        pis_cbm: roundExportCbm(pisCbm),
         cbm_difference: cbmDifference,
         pis_master_barcode: formatEan13BarcodeDisplay(item?.pis_master_barcode || item?.pis_barcode),
         pis_inner_barcode: formatEan13BarcodeDisplay(item?.pis_inner_barcode),
