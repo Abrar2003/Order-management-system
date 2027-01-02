@@ -268,18 +268,22 @@ test("brand order PDF and XLS export selected orders with the same pending quant
   const workbook = XLSX.read(excel.body, { type: "buffer" });
   assert.deepEqual(workbook.SheetNames, ["Orders", "Items"]);
   const summaries = XLSX.utils.sheet_to_json(workbook.Sheets.Orders);
-  assert.deepEqual(summaries.map((row) => [row["Order ID"], row["Pending Quantity"], row["Pending CBM"]]), [
-    ["0002", 10, 0], ["0001", 28, 8.56789],
-  ]);
+  assert.deepEqual(summaries.map((row) => [
+    row["Order ID"], row["Pending Quantity"], row["Total CBM"], row["Pending CBM"],
+  ]), [["0002", 10, 0, 0], ["0001", 28, 14.57, 8.57]]);
   assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets.Items).map((row) => [
     row["Order ID"], row["Item Code"], row.Quantity, row["Pending Quantity"],
     row["Item CBM"], row["Total CBM"], row["Pending CBM"],
   ]), [
     ["0002", "UNKNOWN", 10, 10, "N/A", "N/A", "N/A"],
     ["0001", "INSPECTED", 10, 8, 0.5, 5, 4],
-    ["0001", "PIS", 10, 10, 0.256789, 2.56789, 2.56789],
+    ["0001", "PIS", 10, 10, 0.26, 2.57, 2.57],
     ["0001", "LEGACY", 10, 10, 0.2, 2, 2],
     ["0001", "COMPLETE", 10, 0, 0.5, 5, 0],
+  ]);
+  assert.deepEqual(["D2", "E2"].map((cell) => workbook.Sheets.Orders[cell].w), ["0.00", "0.00"]);
+  assert.deepEqual(["F3", "G3", "H3", "H6"].map((cell) => workbook.Sheets.Items[cell].w), [
+    "0.50", "5.00", "4.00", "0.00",
   ]);
 
   const empty = response();

@@ -35,8 +35,14 @@ const itemCells = (item) => [
 ];
 
 const appendSheets = (workbook, name, headers, rows, widths) => {
+  const cbmColumns = headers.map((header) => header.endsWith(" CBM"));
   for (let start = 0; start < rows.length; start += XLS_DATA_ROWS_PER_SHEET) {
-    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows.slice(start, start + XLS_DATA_ROWS_PER_SHEET)]);
+    const sheetRows = rows.slice(start, start + XLS_DATA_ROWS_PER_SHEET).map((row) =>
+      row.map((value, index) => cbmColumns[index] && typeof value === "number"
+        ? { t: "n", v: Number(formatCbm(value)), z: "0.00" }
+        : value),
+    );
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     sheet["!cols"] = widths.map((wch) => ({ wch }));
     const sheetName = start === 0 ? name : `${name} ${start / XLS_DATA_ROWS_PER_SHEET + 1}`;
     XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
