@@ -12208,6 +12208,7 @@ exports.getDailyReport = async (req, res) => {
             request_row_id: requestLookupKey || `${qcId}:${requestDateKey}`,
             qc_id: qc._id,
             request_history_id: requestEntry?.request_history_id || null,
+            request_type: normalizeQcRequestType(requestEntry?.request_type),
             request_date: isTransferredRequestOnReportDate ||
               isRejectedRequestOnReportDate ||
               isLatestInspectionRejectedOnReportDate

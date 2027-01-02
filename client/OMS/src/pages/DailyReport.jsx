@@ -418,6 +418,17 @@ const DailyReport = () => {
         reportKey: "daily-inspection-report",
         filename: `daily-inspection-report-${safeDate}.pdf`,
         landscape: false,
+        extraCss: `
+          .pdf-report .daily-report-aql-badge {
+            display: inline-block;
+            padding: 0.25em 0.6em;
+            border-radius: 0.375rem;
+            background-color: #0dcaf0;
+            color: #000;
+            font-size: 0.75em;
+            font-weight: 700;
+          }
+        `,
         repeatHeader: {
           title: "Daily Inspection Report",
           subtitle: `Report date: ${formatDateDDMMYYYY(report?.date)}`,
@@ -686,7 +697,14 @@ const DailyReport = () => {
                         <td>{request.quantity_passed ?? 0}</td>
                         <td>{renderCbmOrNotAvailable(request.report_cbm_per_unit)}</td>
                         <td>{renderCbmOrNotAvailable(request.requested_cbm_total)}</td>
-                        <td>{renderInspectionStatus(request?.inspection_status)}</td>
+                        <td>
+                          {renderInspectionStatus(request.inspection_status)}
+                          {request.request_type === "AQL" && (
+                            <div className="mt-1">
+                              <span className="badge text-bg-info daily-report-aql-badge">AQL</span>
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
