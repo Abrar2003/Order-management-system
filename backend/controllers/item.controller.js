@@ -3368,7 +3368,7 @@ exports.exportItems = async (req, res) => {
       { key: "vendors", header: "Vendors" },
       { key: "country", header: "Country of Origin" },
       ...measurements.columns,
-      { key: "cbm_difference", header: "CBM Difference" },
+      { key: "cbm_difference", header: "CBM Difference", numberFormat: "0.00" },
       { key: "pis_master_barcode", header: "PIS Master Barcode" },
       { key: "pis_inner_barcode", header: "PIS Inner Barcode" },
       { key: "inspected_master_barcode", header: "Inspected Master Barcode" },
@@ -3388,9 +3388,14 @@ exports.exportItems = async (req, res) => {
     const itemRows = dataset.map(({ item, summary }, index) => {
       const measurementRow = measurements.rows[index];
       const { inspected_cbm: inspectedCbm, pis_cbm: pisCbm } = measurementRow;
-      const cbmDifference = inspectedCbm === null || pisCbm === null
-        ? null
-        : Number((inspectedCbm - pisCbm).toFixed(6));
+      let cbmDifference = null;
+      if (inspectedCbm !== null && pisCbm !== null) {
+        const difference = inspectedCbm - pisCbm;
+        // Use the source CBM precision to avoid rounding errors at half a hundredth.
+        const millionths = Math.round(Math.abs(difference) * 1_000_000);
+        const roundedDifference = Math.round(millionths / 10_000) / 100;
+        cbmDifference = Math.sign(difference) * roundedDifference || 0;
+      }
 
       return {
         code: normalizeTextField(item?.code),
@@ -3451,14 +3456,19 @@ exports.exportItems = async (req, res) => {
       })),
     );
     const toWorksheet = (columns, rows) => {
-      const dataRows = rows.map((row) => columns.map((column) => row[column.key] ?? ""));
+      const dataRows = rows.map((row) => columns.map(({ key, numberFormat }) => {
+        const value = row[key] ?? "";
+        return numberFormat && typeof value === "number"
+          ? { t: "n", v: value, z: numberFormat }
+          : value;
+      }));
       const worksheet = XLSX.utils.aoa_to_sheet([
         columns.map((column) => column.header),
         ...dataRows,
       ]);
-      worksheet["!cols"] = columns.map((column, index) => ({
-        wch: Math.min(60, dataRows.reduce(
-          (width, row) => Math.max(width, String(row[index] ?? "").length + 2),
+      worksheet["!cols"] = columns.map((column) => ({
+        wch: Math.min(60, rows.reduce(
+          (width, row) => Math.max(width, String(row[column.key] ?? "").length + 2),
           Math.max(12, column.header.length + 2),
         )),
       }));
