@@ -3368,6 +3368,7 @@ exports.exportItems = async (req, res) => {
       { key: "vendors", header: "Vendors" },
       { key: "country", header: "Country of Origin" },
       ...measurements.columns,
+      { key: "cbm_difference", header: "CBM Difference" },
       { key: "pis_master_barcode", header: "PIS Master Barcode" },
       { key: "pis_inner_barcode", header: "PIS Inner Barcode" },
       { key: "inspected_master_barcode", header: "Inspected Master Barcode" },
@@ -3384,26 +3385,35 @@ exports.exportItems = async (req, res) => {
       { key: "pending_pos", header: "Pending POs" },
       { key: "all_item_data", header: "All Item Data" },
     ];
-    const itemRows = dataset.map(({ item, summary }, index) => ({
-      code: normalizeTextField(item?.code),
-      name: normalizeTextField(item?.name),
-      description: normalizeTextField(item?.description),
-      brand: normalizeTextField(item?.brand_name || item?.brand)
-        || (Array.isArray(item?.brands) ? item.brands.join(", ") : ""),
-      vendors: normalizeVendorDisplayList(item?.vendors).join(", "),
-      country: normalizeTextField(item?.country_of_origin),
-      ...measurements.rows[index],
-      pis_master_barcode: formatEan13BarcodeDisplay(item?.pis_master_barcode || item?.pis_barcode),
-      pis_inner_barcode: formatEan13BarcodeDisplay(item?.pis_inner_barcode),
-      inspected_master_barcode: formatEan13BarcodeDisplay(item?.qc?.master_barcode || item?.qc?.barcode),
-      inspected_inner_barcode: formatEan13BarcodeDisplay(item?.qc?.inner_barcode),
-      master_master_barcode: formatEan13BarcodeDisplay(item?.master_master_barcode || item?.master_barcode),
-      master_inner_barcode: formatEan13BarcodeDisplay(item?.master_inner_barcode),
-      pd_master_barcode: formatEan13BarcodeDisplay(item?.pd_master_barcode || item?.pd_barcode),
-      pd_inner_barcode: formatEan13BarcodeDisplay(item?.pd_inner_barcode),
-      ...summary,
-      all_item_data: stringifyForExport(item),
-    }));
+    const itemRows = dataset.map(({ item, summary }, index) => {
+      const measurementRow = measurements.rows[index];
+      const { inspected_cbm: inspectedCbm, pis_cbm: pisCbm } = measurementRow;
+      const cbmDifference = inspectedCbm === null || pisCbm === null
+        ? null
+        : Number((inspectedCbm - pisCbm).toFixed(6));
+
+      return {
+        code: normalizeTextField(item?.code),
+        name: normalizeTextField(item?.name),
+        description: normalizeTextField(item?.description),
+        brand: normalizeTextField(item?.brand_name || item?.brand)
+          || (Array.isArray(item?.brands) ? item.brands.join(", ") : ""),
+        vendors: normalizeVendorDisplayList(item?.vendors).join(", "),
+        country: normalizeTextField(item?.country_of_origin),
+        ...measurementRow,
+        cbm_difference: cbmDifference,
+        pis_master_barcode: formatEan13BarcodeDisplay(item?.pis_master_barcode || item?.pis_barcode),
+        pis_inner_barcode: formatEan13BarcodeDisplay(item?.pis_inner_barcode),
+        inspected_master_barcode: formatEan13BarcodeDisplay(item?.qc?.master_barcode || item?.qc?.barcode),
+        inspected_inner_barcode: formatEan13BarcodeDisplay(item?.qc?.inner_barcode),
+        master_master_barcode: formatEan13BarcodeDisplay(item?.master_master_barcode || item?.master_barcode),
+        master_inner_barcode: formatEan13BarcodeDisplay(item?.master_inner_barcode),
+        pd_master_barcode: formatEan13BarcodeDisplay(item?.pd_master_barcode || item?.pd_barcode),
+        pd_inner_barcode: formatEan13BarcodeDisplay(item?.pd_inner_barcode),
+        ...summary,
+        all_item_data: stringifyForExport(item),
+      };
+    });
     const poColumns = [
       { key: "item_code", header: "Item Code" },
       { key: "po", header: "PO" },

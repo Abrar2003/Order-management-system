@@ -86,10 +86,22 @@ test("Items workbook aligns measurements by part and keeps missing values blank"
       pis_item_sizes: [{ L: 40, B: 40, H: 55, net_weight: 12 }],
       pis_box_sizes: [{ L: 47, B: 47, H: 62, gross_weight: 15 }],
     },
+    {
+      code: "SMALLER",
+      cbm: { calculated_inspected_total: "0.065", calculated_pis_total: "0.065208" },
+    },
+    {
+      code: "MATCH",
+      cbm: { calculated_inspected_total: "0.065", calculated_pis_total: "0.065" },
+    },
+    {
+      code: "NO-PIS",
+      cbm: { calculated_inspected_total: "0.065" },
+    },
   ]);
   assert.match(filename, /\.xls"$/);
   assert.deepEqual(workbook.SheetNames, ["Items", "Current Running POs"]);
-  const [table, stool] = XLSX.utils.sheet_to_json(workbook.Sheets.Items, { defval: "" });
+  const [table, stool, smaller, match, noPis] = XLSX.utils.sheet_to_json(workbook.Sheets.Items, { defval: "" });
   assert.equal(table["PIS Item Top Size (cm)"], "66.8 x 53 x 3.8");
   assert.equal(table["PIS Item Base Size (cm)"], "17.5 x 10 x 34.2");
   assert.equal(table["PIS Item Top Net Weight (kg)"], 12);
@@ -98,11 +110,17 @@ test("Items workbook aligns measurements by part and keeps missing values blank"
   assert.equal(table["Inspected Box Top Gross Weight (kg)"], 23.85);
   assert.equal(table["Inspected CBM"], 0.065208);
   assert.equal(table["PIS CBM"], 0.065);
+  assert.equal(table["CBM Difference"], 0.000208);
   assert.equal(stool["PIS Item Size (cm)"], "40 x 40 x 55");
   assert.equal(stool["PIS Box Gross Weight (kg)"], 15);
   assert.equal(stool["PIS Item Top Size (cm)"], "");
   assert.equal(stool["Inspected CBM"], "");
   assert.equal(stool["PIS CBM"], 0.136958);
+  assert.equal(stool["CBM Difference"], "");
+  assert.equal(smaller["CBM Difference"], -0.000208);
+  assert.equal(match["CBM Difference"], 0);
+  assert.equal(noPis["PIS CBM"], "");
+  assert.equal(noPis["CBM Difference"], "");
 });
 
 test("Items exports all columns when part labels exceed the XLS column limit", async (t) => {
